@@ -12,7 +12,7 @@ export type Conteudo =
   | { tipo: "teste" }
   | { tipo: "venda"; id: number; pagamento: string; total_centavos: number; observacao: string;
       itens: (Item & { unitario_centavos: number })[] }
-  | { tipo: "pedido"; id: number; horario: string; nome_cliente: string; endereco: string;
+  | { tipo: "pedido"; id: number; horario: string; nome_cliente: string; telefone_cliente?: string; endereco: string;
       pagamento: string; observacoes: string; itens: (Item & { observacao: string })[] }
   | { tipo: "alteracao"; pedido_id: number; cancelamento: boolean; diferencas: string[] };
 
@@ -22,9 +22,13 @@ const tabelas = {
   ASCII: ""
 };
 
+export function telefoneSeguroParaCupom(valor: string): boolean {
+  return /^(?:\(\d{2}\) ?\d{4,5}-\d{4}|\+?\d{8,15})$/.test(valor);
+}
+
 export function textoSeguro(valor: string): boolean {
   const normal = valor.normalize("NFKC").replace(/\p{Cf}/gu, "");
-  return !/(?:\d[.\s/-]*){11}|\b(cpf|cvv2?|cvc2?|cid|senha|validade|c[oó]digo de seguran[cç]a)\b\s*[:=-]?\s*\d/i.test(normal);
+  return !/(?:\p{Nd}[.\s/\p{Pd}−]*){11}|\b(cpf|cvv2?|cvc2?|cid|senha|validade|c[oó]digo de seguran[cç]a)\b\s*[:=-]?\s*\p{Nd}/iu.test(normal);
 }
 
 function normalizar(texto: string, tabela: string): string {
@@ -63,6 +67,9 @@ export function renderizar(f: Formato, dados: Conteudo) {
   if (tabela) bytes.push(27, 116, f.codificacao === "CP860" ? 3 : 2);
   function escrever(valor: string, destaque = false) {
     if (!textoSeguro(valor)) throw new Error("Texto impróprio para impressão.");
+    emitir(valor, destaque);
+  }
+  function emitir(valor: string, destaque = false) {
     const limite = destaque ? colunas / 2 : colunas;
     if (destaque) bytes.push(27, 69, 1, 29, 33, 17);
     for (const parte of valor.split(/\r?\n/)) {
@@ -106,7 +113,11 @@ export function renderizar(f: Formato, dados: Conteudo) {
     case "pedido":
       escrever("PEDIDO " + dados.id, true);
       escrever(dados.horario);
-      escrever(dados.nome_cliente);
+      const tel = dados.telefone_cliente?.trim();
+      if (tel && telefoneSeguroParaCupom(tel)) {
+        emitir("Cliente: " + tel);
+        if (dados.nome_cliente.trim() && dados.nome_cliente.trim() !== tel) escrever("Nome: " + dados.nome_cliente);
+      } else escrever(dados.nome_cliente);
       for (const item of dados.itens) {
         escrever(item.quantidade + " x " + item.nome);
         escrever(item.observacao);

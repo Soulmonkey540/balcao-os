@@ -2,6 +2,12 @@
 
 Este documento registra o status consolidado da implementação e verificação dos blocos de trabalho do BalcãoOS.
 
+## Publicação da [v1.0.3](https://github.com/Soulmonkey540/balcao-os/releases/tag/v1.0.3)
+
+A v1.0.3 reúne as 11 correções P1 de estabilidade, segurança e interface da auditoria geral e as entregas do Bloco 1. O ícone oficial aparece nas páginas e nos atalhos do Windows. Configurações permite gerenciar o WhatsApp. A Expedição, o Caixa, Vendas Hoje e o cupom priorizam o telefone do cliente, com resolução segura de `@lid`.
+
+A distribuição win-x64 inclui ZIP, checksum SHA-256 e instaladores BAT e PowerShell. As seções 6 e 7 registram as verificações anteriores ao fechamento da versão.
+
 ---
 
 ## 1. Status por bloco
@@ -63,3 +69,25 @@ Falta conferir os dois temas, o ajuste da tabela e o console no navegador real. 
 - O atalho `abrir-painel.ps1` inicia o servidor em segundo plano se estiver parado e espera a porta 3000 responder antes de abrir o painel.
 - No Windows, o atualizador parte da raiz da instalação, aguarda o encerramento do PID e substitui a aplicação e os scripts da raiz com rollback em caso de falha. O diagnóstico fica em `data\logs\atualizacao.log`.
 - Na v1.0.0, execute uma vez o instalador da v1.0.2 na mesma instalação para receber o atualizador corrigido. A pasta `data\` é preservada.
+
+---
+
+## 6. Auditoria geral de código e UI (pós-v1.0.2)
+
+Auditoria coordenada via Orca Orchestration (worker Codex na trilha técnica e coordenador na trilha UI/design), registrada em [AUDITORIA_GERAL.md](AUDITORIA_GERAL.md). A versão em `package.json` permanece `1.0.2`.
+
+- **Trilha Técnica (`src/**`, `tests/**`):** 4 correções P1 — mensagens de erro locais fixas em `src/ia/interpretacao.ts`, bloqueio de troca/cancelamento diante de retratação explícita sem falso positivo em `"não precisa troco"` em `src/ia/validar.ts`, detecção Unicode de CPF/cartão em `src/impressao/escpos.ts` e espera pela limpeza de `temp/update-*` com retries em `tests/atualizacao.test.mjs`.
+- **Trilha UI (`public/**`):** 7 frentes P1 — preservação de aviso/cópia no SSE e prioridade de ticket não invalidado (`pedidos.js`, `impressao.js`), guarda de carregamento e edição suja (`configuracoes.js`, `index.html`), larguras da Comanda/80mm e scroll/labels de estoque (`estilos.css`, `impressao.js`), alerta sem truncamento/foco visível/contraste `--warn` WCAG AA/`#vendasNotice` (`estilos.css`, `index.html`), erro visível de `#pausa` e versão em `#sbVersion`/`#updAtual` (`painel.js`), parsing JSON seguro/limpeza de chave `4xx`/erro na tabela (`vendas.js`, `impressao.js`) e bloqueio de `Desativar`/timeout/SSE offline (`catalogo.js`).
+- **Verificação:** com Node.js `v22.24.0` local, `npm run typecheck`, `npm run build` e `npm test` (`72/72` aprovados no gate final do worker) passaram sem erros. Varredura CSP/segurança limpa (`public/` sem `style=`, `.style.`, `on*=` HTML, `innerHTML` ou dados sensíveis).
+- **Porta `3000`:** mantida com `PID 9664` (`%LocalAppData%\BalcaoOS`), sem intervenção; testes rodam em porta efêmera `0`.
+
+---
+
+## 7. Bloco 1 — Visual, WhatsApp nas Configurações e Identificação por Número (pós-auditoria)
+
+Implementação coordenada via Orca Orchestration (worker Codex na trilha técnica e coordenador na trilha de UI), preservando todas as alterações locais da auditoria anterior. A versão em `package.json` permanece `1.0.2`, sem novas dependências.
+
+- **Ícone oficial e atalhos:** `scripts/gerar-icone.mjs` gera `scripts/balcao.ico` (16/32/48/256 px, `44.037` bytes) a partir de `public/icone.png` (`2048×2048`). O servidor expõe `GET /favicon.ico`; `public/index.html` e `public/apps/catalogo/index.html` carregam `/icone.png` e `/favicon.ico`. `scripts/pacote.mjs` inclui `scripts/balcao.ico` no `.zip`; `scripts/instalar-balcao-os.ps1` e `scripts/atualizar.ps1` copiam `balcao.ico` para a raiz da instalação com rollback seguro e aplicam `IconLocation = "$raiz\balcao.ico,0"` aos atalhos `.lnk`; `scripts/desinstalar.bat` remove `balcao.ico`. Nota operacional: a primeira atualização iniciada por um atualizador anterior (<= `1.0.2`) pode precisar de reinstalação única para aplicar o ícone aos atalhos existentes.
+- **WhatsApp nas Configurações:** nova categoria **WhatsApp** (`public/index.html`, `public/js/configuracoes.js`, `public/js/painel.js`, `public/estilos.css`) com card dedicado fora do `<fieldset>`, exibindo status em tempo real via SSE, número/conta conectada (`whatsapp.numero`, `whatsapp.conta` em `GET /api/status`), QR Code, pausa/retomada e botão **Desconectar** (`POST /api/whatsapp/desconectar`, rotacionando `auth_baileys` sem apagar `balcao.db`). O indicador de WhatsApp no rodapé (`#sbWaBtn`) agora é clicável/acessível e navega direto para Configurações → WhatsApp.
+- **Identificação do cliente por telefone:** migração `migrations/004_cliente_telefone.sql` (`user_version = 4`) adiciona `cliente_telefone` e `cliente_nome` em `sessoes`, e `cliente_telefone` e `cliente_nome_contato` em `pedidos`. Novo módulo `src/whatsapp/telefone.ts` formata números BR (`55` + 10/11 dígitos) como `(DD) XXXX-XXXX` / `(DD) 9XXXX-XXXX` e mantém dígitos limpos para outros formatos. Entradas `@lid` são resolvidas via `remoteJidAlt`, `senderPn`, `lid-mapping.update`, `contacts.upsert`/`contacts.update` e `getPNForLID`, com fallback seguro para nome/`pushName` sem exibir `@lid`, `@s.whatsapp.net` ou ID bruto. As respostas de `/api/pedidos`, `/api/pedidos/:id`, `/api/vendas/historico`, `/api/tickets` e `/api/tickets/:id` incluem `telefone_cliente`, `cliente_principal` e `cliente_secundario` (`nome_contato` também em pedidos). Expedição, Caixa, Vendas Hoje, Inspetor e cupom ESC/POS priorizam o telefone sem corromper `(DD) 9XXXX-XXXX` nem enfraquecer o bloqueio de CPF/cartão em texto livre.
+- **Verificação:** com Node.js `v22.24.0` local, `npm run typecheck`, `npm run build` e `npm test` (`77/77` aprovados), além da validação BOM UTF-8 (`EF BB BF`) e `ParseErrors=0` em `scripts/*.ps1`, varredura CSP de `public/` e checagem de porta `3000` livre. Restam ensaios físicos de pareamento WhatsApp e impressão térmica fora deste ambiente.

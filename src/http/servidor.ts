@@ -45,6 +45,11 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     next();
   });
   app.get("/apps/catalogo", (_req, res) => res.sendFile(join(publico, "apps/catalogo/index.html")));
+  app.get("/favicon.ico", (_req, res) => {
+    res.sendFile(fileURLToPath(new URL("../../scripts/balcao.ico", import.meta.url)), erro => {
+      if (erro && !res.headersSent) res.sendStatus(404);
+    });
+  });
   app.use(express.static(publico, { redirect: false }));
   app.use("/api", (_req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -66,14 +71,14 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
       ORDER BY atualizado_em DESC, id DESC LIMIT 1`).get(config.transporte, config.destino);
     res.json({
       versao_atual: versao,
-      whatsapp: whatsapp?.status() ?? { estado: "indisponivel", mensagem: "Leitura indisponível.", qr: false },
+      whatsapp: whatsapp?.status() ?? { estado: "indisponivel", mensagem: "Leitura indisponível.", qr: false, numero: null, conta: null },
       pausada: Boolean(config.leitura_pausada),
       primeiro_acesso: !config.onboarding_concluido,
       gemini: ia?.status() ?? { estado: "inativo", mensagem: "Interpretação inativa" },
       impressora: { transporte: config.transporte, estado: "sem_teste", ...ultimo }
     });
   });
-  app.post("/api/whatsapp/conectar", escrita, (req: express.Request, res: express.Response) => {
+  app.post(["/api/whatsapp/conectar", "/api/whatsapp/desconectar"], escrita, async (req: express.Request, res: express.Response) => {
     const dados: unknown = req.body;
     if (!dados || typeof dados !== "object" || Array.isArray(dados) || Object.keys(dados).length) {
       res.status(400).json(invalido);
@@ -81,6 +86,11 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     }
     if (!whatsapp) {
       res.status(503).json({ erro: "indisponivel", mensagem: "Leitura indisponível." });
+      return;
+    }
+    if (/\/desconectar\/?$/i.test(req.path)) {
+      await whatsapp.desconectar();
+      res.json(whatsapp.status());
       return;
     }
     whatsapp.conectar();

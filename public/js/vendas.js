@@ -28,6 +28,22 @@ function criar(tag, texto = "", classe = "") {
   return el;
 }
 
+function limparTextoCliente(valor) {
+  const texto = String(valor ?? "").trim();
+  if (!texto || /@(?:lid|s\.whatsapp\.net|c\.us)\b/i.test(texto)) return "";
+  return texto;
+}
+
+function clienteResumo(obj) {
+  const telefone = limparTextoCliente(obj?.telefone_cliente);
+  const nome = limparTextoCliente(obj?.nome_cliente) || limparTextoCliente(obj?.nome_contato);
+  const principal = limparTextoCliente(obj?.cliente_principal) || telefone || nome || "";
+  const secBruto = limparTextoCliente(obj?.cliente_secundario) ||
+    (telefone && nome && normalizar(nome) !== normalizar(telefone) ? nome : "");
+  const secundario = normalizar(secBruto) !== normalizar(principal) ? secBruto : "";
+  return { principal, secundario };
+}
+
 function limparImportacao() {
   vinculo = null;
   buscar("#vinculo").textContent = "";
@@ -65,7 +81,11 @@ export async function importar(pedido) {
     versao_pedido: pedido.alteracoes.at(-1)?.id ?? 0,
     produtos
   };
-  buscar("#vinculo").textContent = "Pedido #" + pad3(pedido.id) + " · Confira itens, preços e associações.";
+  const cli = clienteResumo(pedido);
+  const ident = cli.principal
+    ? " · " + cli.principal + (cli.secundario ? " (" + cli.secundario + ")" : "")
+    : "";
+  buscar("#vinculo").textContent = "Pedido #" + pad3(pedido.id) + ident + " · Confira itens, preços e associações.";
   buscar("#vinculoWrap").hidden = false;
   buscar("#pagamento").value = pedido.atual.pagamento || "";
   buscar("#observacao").value = pedido.atual.observacoes || "";
@@ -365,8 +385,8 @@ formulario.addEventListener("submit", async evento => {
       body: pendente,
       signal: AbortSignal.timeout(15000)
     });
-    const dados = await res.json();
-    if (res.ok) {
+    const dados = await res.json().catch(() => null);
+    if (res.ok && dados) {
       let msg = "Venda nº " + dados.id + " registrada por " + reais(dados.total_centavos) + ".";
       if (dados.ticket_id) msg += " Comprovante #" + dados.ticket_id + " na fila.";
       avisar(resultado, msg);
@@ -374,7 +394,7 @@ formulario.addEventListener("submit", async evento => {
       limparImportacao();
       void atualizarResumo();
     } else if ([400, 404, 409, 413].includes(res.status)) {
-      avisar(resultado, dados.mensagem || "Confira os dados da venda.", "warn");
+      avisar(resultado, dados?.mensagem || "Confira os dados da venda.", "warn");
     } else {
       throw new Error();
     }
@@ -398,13 +418,13 @@ async function reimprimirComprovante(ticketId, botao) {
       body: JSON.stringify({ chave_operacao: chavesReimpressao.get(ticketId) }),
       signal: AbortSignal.timeout(15000)
     });
-    const dados = await res.json();
-    if (res.ok || res.status === 409) chavesReimpressao.delete(ticketId);
-    if (res.ok) {
+    const dados = await res.json().catch(() => null);
+    if (res.ok || (res.status >= 400 && res.status < 500)) chavesReimpressao.delete(ticketId);
+    if (res.ok && dados) {
       avisar(vendasNotice, "Comprovante #" + dados.ticket_id + " enviado para impressão.");
       registrarLog("INFO", "Reimpressão do comprovante #" + dados.ticket_id + " solicitada.");
     } else {
-      avisar(vendasNotice, dados.mensagem || "Não foi possível reimprimir.", "warn");
+      avisar(vendasNotice, dados?.mensagem || "Não foi possível reimprimir.", "warn");
     }
   } catch {
     avisar(vendasNotice, "Sem confirmação. Clique novamente para repetir.", "error");
@@ -462,7 +482,21 @@ async function atualizarResumo() {
     for (const v of historico.vendas) {
       const tr = document.createElement("tr");
       const tdHora = criar("td", horaLocal(v.criada_em), "mono");
-      const tdOrig = criar("td", v.pedido_id ? "WhatsApp #" + pad3(v.pedido_id) : "Caixa Manual");
+      const tdOrig = document.createElement("td");
+      if (v.pedido_id) {
+        const cli = clienteResumo(v);
+        tdOrig.className = "cli-cell";
+        tdOrig.append(criar("span", "WhatsApp #" + pad3(v.pedido_id), "cli-main"));
+        if (cli.principal) {
+          tdOrig.append(criar("span", cli.principal, "cli-sub mono text-muted"));
+          tdOrig.title = "WhatsApp #" + pad3(v.pedido_id) + " · " + cli.principal +
+            (cli.secundario ? " (" + cli.secundario + ")" : "");
+        } else {
+          tdOrig.title = "WhatsApp #" + pad3(v.pedido_id);
+        }
+      } else {
+        tdOrig.textContent = "Caixa Manual";
+      }
       const desc = v.itens.map(i => i.quantidade + "x " + i.nome).join(", ");
       const tdItens = criar("td", desc);
       tdItens.title = v.observacao ? desc + " · Obs: " + v.observacao : desc;
@@ -486,6 +520,11 @@ async function atualizarResumo() {
     if (atual !== versaoResumo) return;
     buscar("#resumo").textContent = "Não foi possível consultar o resumo.";
     vendasTbody.replaceChildren();
+    const tr = document.createElement("tr");
+    const td = criar("td", "Não foi possível carregar o histórico de vendas.", "cell-empty");
+    td.colSpan = 6;
+    tr.append(td);
+    vendasTbody.append(tr);
   }
 }
 

@@ -232,3 +232,20 @@ test("teste HTTP idempotente, configuração congelada e prévia sem bytes ou de
   assert.equal((await fetch(url + "/2")).status, 404);
   assert.equal(db.prepare("SELECT count(*) FROM vendas").pluck().get(), 0);
 });
+
+test("telefone em campo próprio no pedido e proteção de texto livre", async () => {
+  const { renderizar, textoSeguro, telefoneSeguroParaCupom } = await import("../dist/impressao/escpos.js");
+  for (const valor of ["(38) 99999-9999", "Cliente: (38) 99999-9999", "(38) 3222-1234"]) {
+    assert.equal(textoSeguro(valor), true);
+  }
+  for (const valor of ["123.456.789-10", "123.456.789‑10", "4111 1111 1111 1111", "1111–2222–3333–4444", "CVV 123"]) {
+    assert.equal(textoSeguro(valor), false);
+    assert.equal(telefoneSeguroParaCupom(valor), false);
+  }
+  for (const largura_mm of [58, 80]) for (const telefone_cliente of ["(38) 99999-9999", "14155550123"]) {
+    const { escpos } = renderizar({ largura_mm, codificacao: "ASCII", nome_loja: "", cabecalho: "", rodape: "" },
+      { tipo: "pedido", id: 1, horario: "", nome_cliente: "Maria", telefone_cliente, observacoes: "",
+        endereco: "", pagamento: "", itens: [] });
+    assert.ok(escpos.includes("Cliente: " + telefone_cliente + "\nNome: Maria\n"));
+  }
+});

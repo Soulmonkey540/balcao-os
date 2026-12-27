@@ -28,6 +28,19 @@ let versao = 0;
 let chaveTeste = null;
 let ticketAtualId = null;
 
+function limparTextoCliente(valor) {
+  const texto = String(valor ?? "").trim();
+  if (!texto || /@(?:lid|s\.whatsapp\.net|c\.us)\b/i.test(texto)) return "";
+  return texto;
+}
+
+function clienteTicket(ticket) {
+  const principal = limparTextoCliente(ticket?.cliente_principal) || limparTextoCliente(ticket?.telefone_cliente);
+  const secBruto = limparTextoCliente(ticket?.cliente_secundario);
+  const secundario = secBruto && secBruto !== principal ? secBruto : "";
+  return { principal, secundario };
+}
+
 function origemTicket(ticket) {
   if (ticket.tipo === "venda") return "Venda #" + pad3(ticket.venda_id);
   if (ticket.tipo === "teste") return "Teste #" + ticket.id;
@@ -44,6 +57,7 @@ export function renderizarPrevia(destino, ticket) {
     destino.append(elemento);
   }
   destino.classList.toggle("is-change", ticket?.tipo === "alteracao");
+  destino.classList.toggle("is-wide", ticket?.previa?.colunas === 48);
 }
 
 export function comandos(destino, ticket, mensagem, aoAtualizar) {
@@ -77,15 +91,15 @@ export function comandos(destino, ticket, mensagem, aoAtualizar) {
           body: JSON.stringify(corpo),
           signal: AbortSignal.timeout(15000)
         });
-        const resultado = await res.json();
-        if (res.ok || res.status === 409) chaves.delete(id);
-        if (res.ok) {
+        const resultado = await res.json().catch(() => null);
+        if (res.ok || (res.status >= 400 && res.status < 500)) chaves.delete(id);
+        if (res.ok && resultado?.ticket_id != null) {
           avisar(mensagem, "Ação registrada no ticket nº " + resultado.ticket_id + ".");
           registrarLog("INFO", "Ticket #" + resultado.ticket_id + ": ação '" + acao + "' registrada.");
           if (typeof aoAtualizar === "function") await aoAtualizar(resultado.ticket_id);
           else await carregarLista(resultado.ticket_id, false);
         } else {
-          avisar(mensagem, resultado.mensagem || "Ação não concluída.", "warn");
+          avisar(mensagem, resultado?.mensagem || "Ação não concluída.", "warn");
         }
       } catch {
         avisar(mensagem, "Sem confirmação. Confira a fila antes de tentar novamente.", "error");
@@ -124,14 +138,19 @@ export async function carregarLista(selecionado, notificar = false) {
     if (!tickets.length) {
       controles.replaceChildren();
       previa.replaceChildren();
-      previa.classList.remove("is-change");
+      previa.classList.remove("is-change", "is-wide");
       titulo.textContent = "Ticket";
+      titulo.removeAttribute("title");
       avisar(estadoEl, "Nenhum ticket emitido.");
       if (previaTeste) previaTeste.replaceChildren();
       return null;
     }
     for (const ticket of tickets) {
-      lista.add(new Option("Nº " + ticket.id + " · " + origemTicket(ticket) + " · " + (estados[ticket.estado] ?? ticket.estado), String(ticket.id)));
+      const cli = clienteTicket(ticket);
+      const rotulo = "Nº " + ticket.id + " · " + origemTicket(ticket) +
+        (cli.principal ? " · " + cli.principal : "") +
+        " · " + (estados[ticket.estado] ?? ticket.estado);
+      lista.add(new Option(rotulo, String(ticket.id)));
     }
     const escolhido = tickets.some(t => t.id === Number(alvo)) ? Number(alvo) : tickets[0].id;
     lista.value = String(escolhido);
@@ -153,7 +172,13 @@ export async function carregarLista(selecionado, notificar = false) {
 
 function exibirDetalhe(ticket, notificar) {
   controles.replaceChildren();
-  titulo.textContent = origemTicket(ticket) + " · Ticket #" + ticket.id;
+  const cli = clienteTicket(ticket);
+  titulo.textContent = origemTicket(ticket) +
+    (cli.principal ? " · " + cli.principal : "") +
+    " · Ticket #" + ticket.id;
+  titulo.title = cli.secundario
+    ? origemTicket(ticket) + " · " + cli.principal + " (" + cli.secundario + ") · Ticket #" + ticket.id
+    : titulo.textContent;
   bobina.textContent = ticket.previa?.colunas === 48 ? "80mm · 48 col" : "58mm · 32 col";
   const tipoErro = ticket.estado === "falhou" || ticket.estado === "incerto" ? "error"
     : ticket.estado === "aguarda_aprovacao" ? "warn" : "";
@@ -175,7 +200,7 @@ function exibirDetalhe(ticket, notificar) {
 export async function verTicket(id, opcoes = {}) {
   if (!id) return null;
   if (opcoes.navegar) mostrarTela("pedidos");
-  avisar(avisoTicket, "");
+  if (opcoes.limparAviso !== false) avisar(avisoTicket, "");
   return carregarLista(Number(id), opcoes.notificar ?? false);
 }
 

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 
-const arquivos = ["001_inicial.sql", "002_corte.sql", "003_onboarding.sql"];
+const arquivos = ["001_inicial.sql", "002_corte.sql", "003_onboarding.sql", "004_cliente_telefone.sql"];
 
 export async function migrar(db: Database.Database, existente: boolean): Promise<void> {
   const versao = Number(db.pragma("user_version", { simple: true }));

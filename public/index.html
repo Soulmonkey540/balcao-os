@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BalcãoOS · Operação de Balcão</title>
+  <link rel="icon" type="image/png" href="/icone.png">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
   <link rel="stylesheet" href="/estilos.css">
   <script type="module" src="/js/api.js"></script>
   <script type="module" src="/js/impressao.js"></script>
@@ -53,7 +55,7 @@
         <div class="pane orders-left">
           <div class="toolbar">
             <div class="toolbar-group">
-              <input type="search" class="input search-orders" id="ordersSearch" placeholder="Buscar #, cliente ou resumo…" autocomplete="off" aria-label="Buscar pedidos">
+              <input type="search" class="input search-orders" id="ordersSearch" placeholder="Buscar #, telefone, cliente ou resumo…" autocomplete="off" aria-label="Buscar pedidos">
               <button type="button" class="filter-btn active" data-order-filter="all">Todos</button>
               <button type="button" class="filter-btn" data-order-filter="neutral">Em andamento</button>
               <button type="button" class="filter-btn" data-order-filter="ok">Impressos</button>
@@ -259,7 +261,7 @@
             <button type="button" class="btn btn-xs" id="hoje">Hoje</button>
             <span class="text-muted text-sm" id="resumo" role="status"></span>
           </div>
-          <span class="mono text-ok text-sm" id="vendasNotice" role="status"></span>
+          <span class="inline-notice" id="vendasNotice" role="status"></span>
         </div>
 
         <div class="table-wrap">
@@ -291,6 +293,7 @@
       <section class="screen" id="screen-config" aria-label="Configurações" hidden>
         <aside class="cfg-sidebar" aria-label="Categorias de configuração">
           <button type="button" class="cfg-nav-btn active" data-cfg-cat="geral">Geral &amp; Aparência</button>
+          <button type="button" class="cfg-nav-btn" data-cfg-cat="whatsapp">WhatsApp</button>
           <button type="button" class="cfg-nav-btn" data-cfg-cat="ia">IA (Gemini)</button>
           <button type="button" class="cfg-nav-btn" data-cfg-cat="impressora">Impressora</button>
           <button type="button" class="cfg-nav-btn" data-cfg-cat="operacao">Operação</button>
@@ -299,6 +302,46 @@
 
         <div class="cfg-content">
           <form id="configuracao" class="cfg-panel">
+            <!-- WhatsApp -->
+            <div class="cfg-section" data-cfg-section="whatsapp" hidden>
+              <div class="cfg-title">Conexão WhatsApp</div>
+              <div class="wa-card">
+                <div class="wa-card-head">
+                  <div class="row-inline">
+                    <span class="dot dot-warn" id="cfgWaDot"></span>
+                    <strong id="cfgWaEstado">Consultando…</strong>
+                  </div>
+                  <span class="bobina-pill" id="cfgWaLeitura">Leitura passiva</span>
+                </div>
+                <div class="upd-grid">
+                  <div class="upd-cell">
+                    <div class="kpi-label">Situação</div>
+                    <div class="text-base-sm" id="cfgWaMensagem">Consultando…</div>
+                  </div>
+                  <div class="upd-cell">
+                    <div class="kpi-label">Conta conectada</div>
+                    <div class="text-base-sm mono" id="cfgWaNumero">—</div>
+                  </div>
+                </div>
+                <figure id="cfgWaPareamento" hidden>
+                  <div class="qr-box">
+                    <img id="cfgWaQrImg" class="qr-img" alt="QR Code para conectar o WhatsApp" width="196" height="196">
+                  </div>
+                  <figcaption class="qr-caption">No WhatsApp, abra Aparelhos conectados e escolha Conectar um aparelho.</figcaption>
+                </figure>
+                <div class="row-wrap">
+                  <button type="button" class="btn btn-primary btn-xs" id="cfgWaConectar" disabled>Conectar / Exibir QR Code</button>
+                  <button type="button" class="btn btn-xs" id="cfgWaPausa" disabled>Pausar Leitura</button>
+                  <button type="button" class="btn btn-xs btn-danger" id="cfgWaDesconectar" disabled>Desconectar</button>
+                  <button type="button" class="btn btn-xs" id="cfgWaDiag">Diagnóstico e Logs</button>
+                </div>
+                <p id="cfgWaAviso" class="inline-notice" role="status"></p>
+              </div>
+              <div class="privacy-box">
+                Modo 100% passivo: lê conversas individuais para identificar pedidos e nunca envia mensagens para clientes. A sessão fica isolada em <span class="mono">./data/auth_baileys/</span>.
+              </div>
+            </div>
+
             <fieldset class="cfg-fieldset" id="cfgFieldset" disabled>
 
               <!-- Geral & Aparência -->
@@ -470,7 +513,7 @@
             </fieldset>
 
             <div class="cfg-save-bar" id="cfgSaveBar">
-              <button type="submit" class="btn btn-primary" id="btnCfgSalvar">Salvar Configurações</button>
+              <button type="submit" class="btn btn-primary" id="btnCfgSalvar" disabled>Salvar Configurações</button>
               <p id="cfgStatus" class="inline-notice flex-1" role="status">Carregando configuração local…</p>
             </div>
           </form>
@@ -503,6 +546,7 @@
             <div class="row-wrap">
               <button type="button" class="btn btn-xs" id="conectar" disabled>Conectar QR Code</button>
               <button type="button" class="btn btn-xs" id="connPausa" disabled>Pausar Leitura</button>
+              <button type="button" class="btn btn-xs btn-danger" id="connDesconectar" disabled>Desconectar</button>
             </div>
             <p id="aviso-leitura" class="inline-notice" role="status"></p>
           </div>
@@ -650,7 +694,7 @@
 
     <footer class="statusbar" id="mainStatusbar" role="status">
       <div class="sb-group">
-        <button type="button" class="sb-btn" data-open-conn>
+        <button type="button" class="sb-btn" id="sbWaBtn" data-open-cfg="whatsapp" aria-label="Abrir conexão WhatsApp em Configurações">
           <span class="dot dot-warn" id="sbWaDot"></span>
           <span id="sbWaText">WhatsApp: Consultando…</span>
         </button>

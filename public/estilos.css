@@ -24,7 +24,7 @@
   --ticket-bg: #FCFBF7;
 
   --ok: #1F6A52;
-  --warn: #A16207;
+  --warn: #8C5306;
   --danger: #991B1B;
   --alert-bg: #991B1B;
   --alert-border: #7F1D1D;
@@ -252,6 +252,15 @@ a {
   border-color: var(--accent-hover);
 }
 
+.btn-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: var(--surface-alt);
+}
+
 .btn-xs {
   height: 24px;
   padding: 0 8px;
@@ -308,7 +317,6 @@ tr.clickable:focus-visible {
 }
 
 .input:focus, .select:focus, .textarea:focus {
-  outline: 1px solid var(--accent);
   border-color: var(--accent);
 }
 
@@ -486,9 +494,8 @@ tr.clickable:focus-visible {
   order: 0;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .btn-alert-solid {
@@ -528,6 +535,16 @@ tr.clickable:focus-visible {
 .btn-alert-outline:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.btn-alert-solid:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.btn-alert-solid:focus-visible,
+.btn-alert-outline:focus-visible {
+  outline: 2px solid var(--alert-text);
+  outline-offset: 1px;
 }
 
 /* ==========================================================================
@@ -728,7 +745,7 @@ table.data-table {
 /* Larguras fixas de <col> (sem inline styles) */
 .col-ord-id { width: 58px; }
 .col-ord-hora { width: 56px; }
-.col-ord-cli { width: 124px; }
+.col-ord-cli { width: 156px; }
 .col-ord-pgto { width: 88px; }
 .col-ord-status { width: 128px; }
 
@@ -737,22 +754,43 @@ table.data-table {
 .col-cat-est { width: 68px; }
 .col-cat-acao { width: 72px; }
 
-.col-cmd-qtd { width: 88px; }
+.col-cmd-qtd { width: 98px; }
 .col-cmd-sub { width: 84px; }
-.col-cmd-del { width: 34px; }
+.col-cmd-del { width: 42px; }
 
 .col-vnd-hora { width: 68px; }
-.col-vnd-orig { width: 122px; }
+.col-vnd-orig { width: 156px; }
 .col-vnd-pgto { width: 105px; }
 .col-vnd-total { width: 100px; }
-.col-vnd-acao { width: 96px; }
+.col-vnd-acao { width: 104px; }
+
+.data-table td.cli-cell {
+  height: auto;
+  min-height: 34px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  line-height: 1.25;
+}
+
+.cli-main,
+.cli-sub {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cli-sub {
+  font-size: 11px;
+}
 
 .col-stk-cod { width: 82px; }
 .col-stk-preco { width: 98px; }
 .col-stk-qty { width: 162px; }
 .col-stk-min { width: 70px; }
 .col-stk-st { width: 104px; }
-.col-stk-acao { width: 152px; }
+.col-stk-acao { width: 160px; }
 
 /* ==========================================================================
    Tela 1: Pedidos (Split Tabela + Inspetor de Ticket)
@@ -763,8 +801,8 @@ table.data-table {
 }
 
 .orders-right {
-  width: 340px;
-  min-width: 340px;
+  width: 368px;
+  min-width: 368px;
   border-left: 1px solid var(--border);
   background-color: var(--bg);
 }
@@ -778,6 +816,13 @@ table.data-table {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+#inspectorTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .bobina-pill {
@@ -839,6 +884,11 @@ table.data-table {
   border-color: var(--danger);
 }
 
+.ticket-paper.is-wide {
+  font-size: 10px;
+  padding: 8px;
+}
+
 .ticket-paper-compact {
   min-height: 84px;
   max-height: 210px;
@@ -892,8 +942,8 @@ table.data-table {
 }
 
 .caixa-right {
-  width: 390px;
-  min-width: 390px;
+  width: 410px;
+  min-width: 410px;
   background-color: var(--bg);
 }
 
@@ -1197,6 +1247,24 @@ table.data-table {
   border-right: none;
 }
 
+.wa-card {
+  border: 1px solid var(--border);
+  background-color: var(--bg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wa-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
 /* ==========================================================================
    Tela 5: Conexões & QR (Aberta pelo Rodapé)
    ========================================================================== */
@@ -1264,6 +1332,7 @@ table.data-table {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
+  word-break: break-word;
   flex-shrink: 0;
 }
 
@@ -1380,7 +1449,17 @@ table.data-table {
   gap: 6px;
   padding: 12px;
   overflow-y: auto;
+  flex: 1;
+  min-height: 0;
   min-width: 0;
+}
+
+.stock-form label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
 }
 
 .stock-form .input {

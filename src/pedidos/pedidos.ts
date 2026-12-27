@@ -3,6 +3,8 @@ import type { Resultado } from "../ia/interpretacao.js";
 import { inserir } from "../impressao/tickets.js";
 import { lerPedido } from "../ia/validar.js";
 
+import { camposCliente, extrairTelefoneJid, identificarCliente, type DadosCliente } from "../whatsapp/telefone.js";
+
 type Banco = Database.Database;
 type Mudanca = { id: number; tipo: string; diferencas_json: string };
 type Pedido = { id: number; estado: string; atual_json: string; original_json: string };
@@ -11,12 +13,16 @@ export function decidir(db: Banco, { sessao, ultimoId, interpretacao: r }: Resul
   const agora = Date.now();
   const json = JSON.stringify(r.pedido);
   if (r.acao === "pedido_confirmado") {
+    const s = db.prepare<[number], { cliente_telefone: string; cliente_nome: string; conversa: string }>(
+      "SELECT cliente_telefone,cliente_nome,conversa FROM sessoes WHERE id=?").get(sessao)!;
+    const telefoneCliente = s.cliente_telefone || extrairTelefoneJid(s.conversa);
     const pedido_id = Number(db.prepare(`INSERT INTO pedidos (sessao_id,lote_final_id,estado,confianca,
-      resumo_curto,original_json,atual_json,criado_em,atualizado_em)
-      VALUES (?,?,'confirmado',?,?,?,?,?,?)`).run(sessao, ultimoId, r.confianca, r.resumo_curto,
-        json, json, agora, agora).lastInsertRowid);
+      resumo_curto,original_json,atual_json,criado_em,atualizado_em,cliente_telefone,cliente_nome_contato)
+      VALUES (?,?,'confirmado',?,?,?,?,?,?,?,?)`).run(sessao, ultimoId, r.confianca, r.resumo_curto,
+        json, json, agora, agora, telefoneCliente, s.cliente_nome).lastInsertRowid);
     const modo = db.prepare("SELECT modo_impressao FROM configuracao").pluck().get();
-    inserir(db, { tipo: "pedido", id: pedido_id, ...r.pedido }, "pedido/" + sessao + "/" + ultimoId,
+    inserir(db, { tipo: "pedido", id: pedido_id, ...r.pedido, telefone_cliente: telefoneCliente,
+      nome_cliente: r.pedido.nome_cliente || s.cliente_nome }, "pedido/" + sessao + "/" + ultimoId,
       agora, null, modo === "automatico" ? "fila" : "aguarda_aprovacao");
     return { pedido_id, estado: "confirmado" };
   }
@@ -60,20 +66,25 @@ export function reconciliar(db: Banco, id: number) {
   db.prepare(`UPDATE tickets SET estado='invalidado', erro=NULL, atualizado_em=? WHERE pedido_id=?
     AND tipo='pedido' AND estado IN ('aguarda_aprovacao','fila','falhou')`).run(agora, id);
   if (ultima.tipo === "cancelamento_pos_pedido") return;
-  const atual = db.prepare<[number], { atual_json: string }>("SELECT atual_json FROM pedidos WHERE id=?").get(id)!;
-  inserir(db, { tipo: "pedido", id, ...lerPedido(JSON.parse(atual.atual_json)) },
+  const atual = db.prepare<[number], DadosCliente & { atual_json: string }>(`
+    SELECT p.atual_json,${camposCliente} FROM pedidos p JOIN sessoes s ON s.id=p.sessao_id WHERE p.id=?`).get(id)!;
+  const pedido = lerPedido(JSON.parse(atual.atual_json));
+  const cliente = identificarCliente(atual);
+  inserir(db, { tipo: "pedido", id, ...pedido, telefone_cliente: cliente.telefone_cliente,
+    nome_cliente: pedido.nome_cliente || cliente.nome_contato },
     "alteracao/" + ultima.id, agora, ultima.id, "aguarda_aprovacao");
 }
 
 export function listarPedidos(db: Banco) {
-  return db.prepare(`SELECT p.id,p.estado,p.resumo_curto,p.criado_em,
-    coalesce(json_extract(p.atual_json, '$.nome_cliente'), '') AS nome_cliente,
+  return db.prepare<[], DadosCliente>(`SELECT ${camposCliente},p.id,p.estado,p.resumo_curto,p.criado_em,
     coalesce(json_extract(p.atual_json, '$.pagamento'), '') AS pagamento,
     v.id venda_id,t.id ticket_id,
     t.estado impressao,t.tipo, (SELECT max(id) FROM alteracoes WHERE pedido_id=p.id) versao
-    FROM pedidos p LEFT JOIN vendas v ON v.pedido_id=p.id
+    FROM pedidos p JOIN sessoes s ON s.id=p.sessao_id LEFT JOIN vendas v ON v.pedido_id=p.id
     LEFT JOIN tickets t ON t.id=(SELECT max(id) FROM tickets WHERE pedido_id=p.id)
-    ORDER BY p.id DESC LIMIT 30`).all();
+    ORDER BY p.id DESC LIMIT 30`).all().map(({ telefone, nomeCliente, nomeContato, ...linha }) => ({
+      ...linha, nome_cliente: nomeCliente ?? "", ...identificarCliente({ telefone, nomeCliente, nomeContato })
+    }));
 }
 
 export function alteracoes(db: Banco, pedido?: number) {
@@ -86,12 +97,14 @@ export function alteracoes(db: Banco, pedido?: number) {
 }
 
 export function detalhe(db: Banco, id: number) {
-  const linha = db.prepare<[number], Pedido>(`SELECT p.*, v.id venda_id FROM pedidos p
+  const linha = db.prepare<[number], Pedido & DadosCliente & {
+    cliente_telefone: string; cliente_nome_contato: string;
+  }>(`SELECT p.*, ${camposCliente}, v.id venda_id FROM pedidos p JOIN sessoes s ON s.id=p.sessao_id
     LEFT JOIN vendas v ON p.id=v.pedido_id WHERE p.id=?`).get(id);
   if (!linha) return;
-  const { original_json, atual_json, ...pedido } = linha;
+  const { original_json, atual_json, telefone, nomeCliente, nomeContato, cliente_telefone, cliente_nome_contato, ...pedido } = linha;
   const tickets = db.prepare(`SELECT id,tipo,estado,copia_de,alteracao_id,erro FROM tickets
     WHERE pedido_id=? ORDER BY id DESC`).all(id);
-  return { ...pedido, original: JSON.parse(original_json), atual: JSON.parse(atual_json),
+  return { ...pedido, ...identificarCliente({ telefone, nomeCliente, nomeContato }), original: JSON.parse(original_json), atual: JSON.parse(atual_json),
     alteracoes: alteracoes(db, id), tickets };
 }

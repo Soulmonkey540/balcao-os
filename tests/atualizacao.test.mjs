@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { rm } from "node:fs/promises";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -136,7 +137,7 @@ const windows = { skip: process.platform !== "win32" };
 
 function instalacaoTemporaria(t) {
   const raiz = mkdtempSync(join(tmpdir(), "balcao teste "));
-  t.after(() => rmSync(raiz, { recursive: true, force: true, maxRetries: 5 }));
+  t.after(() => rm(raiz, { recursive: true, force: true, maxRetries: 40, retryDelay: 150 }));
   return raiz;
 }
 
@@ -226,8 +227,8 @@ test("atualizar.bat substitui os scripts da raiz e preserva data", windows, t =>
   gravar("pacote/node_modules/@whiskeysockets/baileys/index.js");
   gravar("pacote/node_modules/better-sqlite3/build/Release/better_sqlite3.node");
   gravar("pacote/scripts/preparar.mjs");
-  for (const sql of ["001_inicial", "002_corte", "003_onboarding"]) gravar("pacote/migrations/" + sql + ".sql");
-  const scripts = ["abrir-painel.ps1", "iniciar-oculto.vbs"];
+  for (const sql of ["001_inicial", "002_corte", "003_onboarding", "004_cliente_telefone"]) gravar("pacote/migrations/" + sql + ".sql");
+  const scripts = ["abrir-painel.ps1", "iniciar-oculto.vbs", "balcao.ico"];
   for (const nome of ["atualizar.bat", "atualizar.ps1", "desinstalar.bat"]) {
     copyFileSync(join("scripts", nome), join(raiz, "pacote/scripts", nome));
   }
@@ -235,6 +236,13 @@ test("atualizar.bat substitui os scripts da raiz e preserva data", windows, t =>
     gravar(nome, "antigo");
     copyFileSync(join("scripts", nome), join(raiz, "pacote/scripts", nome));
   }
+  executarPS(raiz, `
+    $pasta = New-Item -ItemType Directory -Path '_atalhos/Desktop' -Force
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $pasta 'BalcãoOS.lnk'))
+    $link.TargetPath = "$PSHOME/powershell.exe"
+    $link.WorkingDirectory = $PWD.Path
+    $link.Save()
+  `);
   executarPS(raiz, "Compress-Archive -Path pacote/* -DestinationPath pacote.zip -ErrorAction Stop");
   execFileSync("cmd.exe", ["/d", "/c", 'atualizar.bat pacote.zip "" --sem-tarefa'], {
     cwd: raiz, windowsHide: true, windowsVerbatimArguments: true, timeout: 30000
@@ -246,6 +254,8 @@ test("atualizar.bat substitui os scripts da raiz e preserva data", windows, t =>
   assert.equal(readFileSync(join(raiz, "data/auth_baileys/sessao"), "utf8"), "sessao ficticia");
 
   gravar("pacote/package.json", '{"version":"1.0.2","type":"module"}');
+  conferirIcone(raiz, "Desktop");
+  gravar("pacote/scripts/balcao.ico", "rejeitado");
   gravar("pacote/scripts/preparar.mjs", "process.exitCode = 7;");
   gravar("pacote/scripts/abrir-painel.ps1", "nao ativar");
   executarPS(raiz, "Compress-Archive -Path pacote/* -DestinationPath erro.zip -ErrorAction Stop");
@@ -254,6 +264,7 @@ test("atualizar.bat substitui os scripts da raiz e preserva data", windows, t =>
   }), { status: 1 });
   assert.equal(JSON.parse(readFileSync(join(raiz, "app/package.json"))).version, "1.0.1");
   assert.deepEqual(readFileSync(join(raiz, "abrir-painel.ps1")), readFileSync("scripts/abrir-painel.ps1"));
+  assert.deepEqual(readFileSync(join(raiz, "balcao.ico")), readFileSync("scripts/balcao.ico"));
   assert.match(readFileSync(join(raiz, "data/logs/atualizacao.log"), "utf8"), /preparar.mjs .*Node 7/);
 });
 
@@ -307,12 +318,19 @@ test("ZIP do empacotador atualiza 1.0.0 → 1.0.2 após a saída do Node com cwd
   gravar("projeto/public/apps/catalogo/index.html");
   gravar("projeto/scripts/preparar.mjs");
   for (const nome of readdirSync("migrations")) gravar("projeto/migrations/" + nome);
-  for (const nome of ["pacote.mjs", "imprimir-raw.ps1", "instalar-balcao-os.ps1", "iniciar-oculto.vbs",
+  for (const nome of ["pacote.mjs", "balcao.ico", "imprimir-raw.ps1", "instalar-balcao-os.ps1", "iniciar-oculto.vbs",
     "abrir-painel.ps1", "atualizar.bat", "atualizar.ps1", "desinstalar.bat"]) {
     copyFileSync(join("scripts", nome), join(projeto, "scripts", nome));
   }
   execFileSync(process.execPath, ["scripts/pacote.mjs"], { cwd: projeto, windowsHide: true, timeout: 30000 });
   assert.ok(existsSync(zip));
+  const teste = join(raiz, "isolada");
+  execFileSync("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+    "scripts/instalar-balcao-os.ps1", "-DestinoTeste", teste, "-PacoteLocal", zip, "-NodeLocal", process.execPath],
+    { windowsHide: true, timeout: 30000 });
+  assert.ok(existsSync(join(teste, "app/migrations/004_cliente_telefone.sql")));
+  assert.deepEqual(readFileSync(join(teste, "balcao.ico")), readFileSync("scripts/balcao.ico"));
+  for (const pasta of ["Desktop", "Programs"]) conferirIcone(teste, pasta);
   const hash = createHash("sha256").update(readFileSync(zip)).digest("hex");
   assert.equal(readFileSync(zip + ".sha256", "utf8"), hash + "  BalcaoOS-v1.0.2-win-x64.zip\n");
   for (const nome of ["instalar-balcao-os.bat", "instalar-balcao-os.ps1"]) {
@@ -334,6 +352,14 @@ test("ZIP do empacotador atualiza 1.0.0 → 1.0.2 após a saída do Node com cwd
   } while (!/Sucesso|Erro na linha/.test(etapas) && Date.now() < limite);
   assert.match(etapas, /Aguardando encerramento do PID \d+[\s\S]*Sucesso na instalação da versão 1\.0\.2/);
   assert.doesNotMatch(etapas, /Tentativa .* de mover/);
+  // O finally remove temp/update-<guid> após registrar o sucesso e mantém temp.
+  const temp = join(raiz, "temp");
+  const atualizando = () => existsSync(temp) && readdirSync(temp).some(nome => nome.startsWith("update-"));
+  const prazoLimpeza = Date.now() + 15000;
+  while (atualizando() && Date.now() < prazoLimpeza) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.equal(atualizando(), false, "O atualizador não concluiu a limpeza temporária");
   assert.equal(JSON.parse(readFileSync(join(app, "package.json"))).version, "1.0.2");
   for (const nome of ["abrir-painel.ps1", "iniciar-oculto.vbs", "atualizar.bat"]) {
     assert.deepEqual(readFileSync(join(raiz, nome)), readFileSync(join("scripts", nome)));
@@ -341,4 +367,28 @@ test("ZIP do empacotador atualiza 1.0.0 → 1.0.2 após a saída do Node com cwd
   for (const [nome, valor] of [["balcao.db", "banco"], ["balcao.db-wal", "wal"], ["auth_baileys/sessao", "sessao"]]) {
     assert.equal(readFileSync(join(raiz, "data", nome), "utf8"), valor);
   }
+});
+
+function conferirIcone(raiz, pasta) {
+  executarPS(raiz, `
+    $arquivo = Join-Path $PWD '_atalhos/${pasta}/BalcãoOS.lnk'
+    $link = (New-Object -ComObject WScript.Shell).CreateShortcut($arquivo)
+    if ($link.IconLocation.Replace(', ', ',') -ne ((Join-Path $PWD 'balcao.ico') + ',0')) { throw 'IconLocation' }
+  `);
+}
+
+test("gerador ICO grava entradas PNG completas", windows, t => {
+  const arquivo = join(instalacaoTemporaria(t), "novo.ico");
+  execFileSync(process.execPath, ["scripts/gerar-icone.mjs", arquivo], { windowsHide: true });
+  const ico = readFileSync(arquivo);
+  assert.equal(ico.toString("hex", 0, 4), "00000100");
+  const n = ico.readUInt16LE(4);
+  assert.ok(n >= 1);
+  let inicio = 6 + n * 16;
+  for (let i = 0; i < n; i++) {
+    assert.equal(ico.readUInt32LE(18 + i * 16), inicio);
+    assert.equal(ico.toString("hex", inicio, inicio + 8), "89504e470d0a1a0a");
+    inicio += ico.readUInt32LE(14 + i * 16);
+  }
+  assert.equal(inicio, ico.length);
 });

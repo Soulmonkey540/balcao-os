@@ -50,7 +50,7 @@ test("falha desfaz migração e deixa backup recuperável do banco anterior", as
 test("recusa versão futura sem reaplicar a migração", async t => {
   const pasta = pastaTemporaria(t);
   const db = await abrirBanco(pasta);
-  db.pragma("user_version = 4");
+  db.pragma("user_version = 5");
   db.close();
   await assert.rejects(abrirBanco(pasta), /incompatível/);
 });
@@ -69,7 +69,7 @@ test("migração 002 para 003 marca onboarding conforme dados existentes", async
     if (caso.sql) db.exec(caso.sql);
     assert.equal(db.pragma("user_version", { simple: true }), 2);
     await migrar(db, false);
-    assert.equal(db.pragma("user_version", { simple: true }), 3);
+    assert.equal(db.pragma("user_version", { simple: true }), 4);
     assert.equal(db.prepare("SELECT onboarding_concluido FROM configuracao").pluck().get(), caso.esperado);
   }
 });

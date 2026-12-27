@@ -54,7 +54,8 @@ function Criar-Atalho {
         [string]$Pasta,
         [string]$TargetPath,
         [string]$Arguments,
-        [string]$WorkingDirectory
+        [string]$WorkingDirectory,
+        [string]$IconLocation
     )
     Garantir-Diretorio $Pasta
     $caminhoAtalho = Join-Path $Pasta 'BalcãoOS.lnk'
@@ -65,6 +66,7 @@ function Criar-Atalho {
         $atalho.Arguments = $Arguments
         $atalho.WorkingDirectory = $WorkingDirectory
         $atalho.Description = 'BalcãoOS'
+        if ($IconLocation) { $atalho.IconLocation = $IconLocation }
         $atalho.Save()
     } finally {
         [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
@@ -250,6 +252,8 @@ $obrigatorios = @(
     'migrations\001_inicial.sql',
     'migrations\002_corte.sql',
     'migrations\003_onboarding.sql',
+    'migrations\004_cliente_telefone.sql',
+    'scripts\balcao.ico',
     'scripts\imprimir-raw.ps1',
     'scripts\preparar.mjs',
     'node_modules\better-sqlite3\build\Release\better_sqlite3.node'
@@ -324,7 +328,7 @@ if (Test-Path -LiteralPath $pastaAppAnterior) {
 }
 
 # 8. Copiar scripts operacionais para a raiz
-foreach ($nomeScript in @('iniciar-oculto.vbs', 'abrir-painel.ps1', 'atualizar.bat', 'desinstalar.bat')) {
+foreach ($nomeScript in @('balcao.ico', 'iniciar-oculto.vbs', 'abrir-painel.ps1', 'atualizar.bat', 'desinstalar.bat')) {
     $origemApp = Join-Path $pastaApp "scripts\$nomeScript"
     $origemLocal = Join-Path $PSScriptRoot $nomeScript
     $origem = if (Test-Path -LiteralPath $origemApp -PathType Leaf) {
@@ -349,14 +353,14 @@ $abrirPainel = Join-Path $raiz 'abrir-painel.ps1'
 $argsAtalho = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$abrirPainel`""
 
 if ($modoTeste) {
-    Criar-Atalho -Pasta (Join-Path $raiz '_atalhos\Desktop') -TargetPath $psExe -Arguments $argsAtalho -WorkingDirectory $raiz
-    Criar-Atalho -Pasta (Join-Path $raiz '_atalhos\Programs') -TargetPath $psExe -Arguments $argsAtalho -WorkingDirectory $raiz
+    Criar-Atalho -Pasta (Join-Path $raiz '_atalhos\Desktop') -TargetPath $psExe -Arguments $argsAtalho -WorkingDirectory $raiz -IconLocation "$raiz\balcao.ico,0"
+    Criar-Atalho -Pasta (Join-Path $raiz '_atalhos\Programs') -TargetPath $psExe -Arguments $argsAtalho -WorkingDirectory $raiz -IconLocation "$raiz\balcao.ico,0"
     Write-Output "Instalação de teste concluída em $raiz (sem tarefa agendada e sem servidor na porta 3000)."
     return
 }
 
-Criar-Atalho -Pasta ([Environment]::GetFolderPath('DesktopDirectory')) -TargetPath $psExe -Arguments $argsAtalho -WorkingDirectory $raiz
-Criar-Atalho -Pasta ([Environment]::GetFolderPath('Programs')) -TargetPath $psExe -Arguments $argsAtalho -WorkingDirectory $raiz
+Criar-Atalho -Pasta ([Environment]::GetFolderPath('DesktopDirectory')) -TargetPath $psExe -Arguments $argsAtalho -WorkingDirectory $raiz -IconLocation "$raiz\balcao.ico,0"
+Criar-Atalho -Pasta ([Environment]::GetFolderPath('Programs')) -TargetPath $psExe -Arguments $argsAtalho -WorkingDirectory $raiz -IconLocation "$raiz\balcao.ico,0"
 
 # 10. Registrar/atualizar tarefa agendada e iniciar serviço
 $usuario = [Security.Principal.WindowsIdentity]::GetCurrent().Name

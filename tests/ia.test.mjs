@@ -12,6 +12,7 @@ import { contrato } from "../dist/ia/contrato.js";
 import { validar } from "../dist/ia/validar.js";
 import { Eventos } from "../dist/http/eventos.js";
 import { Sessoes } from "../dist/whatsapp/sessoes.js";
+import { sanitizar } from "../dist/whatsapp/entrada.js";
 
 const modelo = "gemini-3.5-flash-lite";
 const chave = "segredo-ficticio";
@@ -443,12 +444,41 @@ test("pedido natural permite troco e endereço multilinha sem liberar dúvidas, 
   }
 });
 
+test("dispensar troco não revoga uma alteração de pagamento", () => {
+  const antes = { ...ultimo, atual: { ...ultimo.atual, pagamento: "Dinheiro" } };
+  const decisao = { ...troca, pedido: pedido("Cola"), alteracao: {
+    houve_troca: true, aviso_operador: "Pagamento alterado", diferencas: ["Pagamento de dinheiro para Pix"]
+  } };
+  for (const texto of ["Muda pagamento pra Pix, não precisa troco", "Altera pagamento para Pix, não precisa troco"]) {
+    assert.equal(validar(decisao, lote(texto), antes), decisao);
+  }
+  assert.throws(() => validar(decisao, lote("Não precisa troco"), antes));
+});
+
+test("retratação em outra mensagem nova impede troca e cancelamento", () => {
+  for (const [decisao, pedido, negativa] of [[troca, "Troca a cola por guaraná", "Não troca"],
+    [cancelar, "Cancela tudo", "Não cancela o pedido"]]) {
+    const dados = lote(pedido);
+    dados.mensagens.push({ ...dados.mensagens[0], id: 2, conteudo: negativa });
+    assert.throws(() => validar(decisao, dados, ultimo), /Confira a interpretação/);
+    dados.mensagens[1].nova = false;
+    assert.equal(validar(decisao, dados, ultimo), decisao);
+  }
+});
+
+test("hífens Unicode não deixam passar CPF ou cartão na entrada ou na decisão", () => {
+  for (const texto of ["123.456.789‑10", "1111–2222–3333–4444"]) {
+    assert.equal(sanitizar(texto), "[dados sensíveis removidos]");
+    assert.throws(() => validar({ ...retorno(), resumo_curto: texto }, lote("Olá")));
+  }
+});
+
 test("terminal informa o erro da consulta sem chave ou conversa", async t => {
   const logs = t.mock.method(console, "log", () => {});
   const { sessoes, aguardar } = await ambiente(t, async () => Response.json({
     error: { message: "Modelo indisponível " + chave + " texto-reservado" }
   }, { status: 404 }));
-  sessoes.receber({ type: "notify", messages: [mensagem("pedido", { conversation: "texto-reservado" })] });
+  sessoes.receber({ type: "notify", messages: [mensagem("pedido", { conversation: "Pedido com texto-reservado aqui" })] });
   await aguardar();
   const saida = logs.mock.calls.map(c => c.arguments.join(" ")).join("\n");
   assert.match(saida, /HTTP 404.*Modelo indisponível/);

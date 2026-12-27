@@ -4,6 +4,7 @@ import { carregarLista, renderizarPrevia } from "./impressao.js";
 const formulario = document.querySelector("#configuracao");
 const campos = formulario.elements;
 const grupo = document.querySelector("#cfgFieldset");
+const btnSalvar = document.querySelector("#btnCfgSalvar");
 const aviso = document.querySelector("#cfgStatus");
 const saveBar = document.querySelector("#cfgSaveBar");
 const themeSelect = document.querySelector("#cfgTheme");
@@ -36,6 +37,7 @@ let anterior = {};
 let infoAtualizacao = null;
 let chaveTesteBv = null;
 let onboardingCarregado = false;
+let carregada = false;
 
 function ativarCategoria(cat) {
   for (const btn of document.querySelectorAll("[data-cfg-cat]")) {
@@ -44,7 +46,12 @@ function ativarCategoria(cat) {
   for (const sec of document.querySelectorAll("[data-cfg-section]")) {
     sec.hidden = sec.dataset.cfgSection !== cat;
   }
-  saveBar.hidden = cat === "atualizacao";
+  saveBar.hidden = cat === "atualizacao" || cat === "whatsapp";
+}
+
+export function abrirConfiguracao(cat = "geral") {
+  mostrarTela("config");
+  ativarCategoria(cat);
 }
 
 for (const btn of document.querySelectorAll("[data-cfg-cat]")) {
@@ -115,6 +122,7 @@ function popularBoasVindas(cfg) {
 }
 
 async function configurar(salvar) {
+  if (salvar && !carregada) return;
   let mudancas = [];
   if (salvar) {
     const atuais = valoresFormulario();
@@ -125,12 +133,14 @@ async function configurar(salvar) {
     }
   }
   grupo.disabled = true;
+  btnSalvar.disabled = true;
   try {
     const cfg = await fetchJson("configuracao", salvar ? {
       method: "PATCH",
       body: Object.fromEntries(mudancas)
     } : {});
     aplicarNaTela(cfg);
+    carregada = true;
     if (!salvar && !cfg.onboarding_concluido) {
       popularBoasVindas(cfg);
       mostrarTela("boas-vindas");
@@ -143,7 +153,8 @@ async function configurar(salvar) {
       : "Não foi possível carregar a configuração. Recarregue a página.", "error");
     if (!salvar) return;
   } finally {
-    grupo.disabled = false;
+    grupo.disabled = !carregada;
+    btnSalvar.disabled = !carregada;
   }
 }
 
@@ -383,10 +394,13 @@ btnApplyUpdate.addEventListener("click", async () => {
 });
 
 eventos.addEventListener("configuracao.atualizada", async () => {
-  if (grupo.disabled) return;
+  if (!carregada || grupo.disabled) return;
   try {
     const cfg = await fetchJson("configuracao");
-    if (grupo.disabled || campos.gemini_chave.value || campos.gemini_modelo.value !== anterior.gemini_modelo) return;
+    const sujo = Object.entries(valoresFormulario()).some(([nome, valor]) =>
+      nome === "gemini_chave" || valor !== anterior[nome]
+    );
+    if (!carregada || grupo.disabled || sujo) return;
     aplicarNaTela(cfg);
   } catch {
     // Mantém valores atuais.

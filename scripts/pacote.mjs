@@ -25,6 +25,7 @@ const arquivosBase = [
   "dist",
   "migrations",
   "public",
+  "scripts/balcao.ico",
   "scripts/preparar.mjs",
   "scripts/imprimir-raw.ps1",
   "scripts/instalar-balcao-os.ps1",
@@ -127,7 +128,12 @@ function validarStaging(dir, rel = "") {
 }
 
 try {
-  for (const nome of arquivosBase) copiar(nome);
+  for (const nome of arquivosBase) {
+    if (nome === "scripts/balcao.ico" && !existsSync(join(raiz, nome))) {
+      mkdirSync(join(destino, "scripts"), { recursive: true });
+      execFileSync(process.execPath, [join(raiz, "scripts/gerar-icone.mjs"), join(destino, nome)], { windowsHide: true });
+    } else copiar(nome);
+  }
 
   const { packages } = JSON.parse(readFileSync(join(raiz, "package-lock.json"), "utf8"));
   for (const [nome, pacote] of Object.entries(packages)) {

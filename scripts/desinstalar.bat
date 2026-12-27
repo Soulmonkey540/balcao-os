@@ -59,7 +59,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$nome = 'Balc' + [ch
 for %%D in ("app" "runtime" "app_anterior" "app_novo" "temp") do (
   if exist "%DESTINO%\%%~D" rmdir /s /q "%DESTINO%\%%~D"
 )
-for %%F in ("iniciar-oculto.vbs" "abrir-painel.ps1" "atualizar.bat" "atualizar.bat.novo") do (
+for %%F in ("balcao.ico" "iniciar-oculto.vbs" "abrir-painel.ps1" "atualizar.bat" "atualizar.bat.novo") do (
   if exist "%DESTINO%\%%~F" del /f /q "%DESTINO%\%%~F"
 )
 

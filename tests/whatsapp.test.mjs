@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { abrirSocket } from "../dist/whatsapp/baileys.js";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -253,6 +253,9 @@ test("HTTP local, QR sem cache, SSE sem segredos, pausa, painel e impressão sim
     method, headers: { origin: origem, "Content-Type": "application/json" },
     body: JSON.stringify(dados), signal: AbortSignal.timeout(5000)
   });
+  const favicon = await fetch(origin + "/favicon.ico");
+  assert.equal(favicon.status, 200);
+  assert.deepEqual(Buffer.from(await favicon.arrayBuffer()), readFileSync("scripts/balcao.ico"));
   const pagina = await (await fetch(origin)).text();
   for (const botao of ["Conectar QR Code", "Pausar Leitura", "Imprimir Cupom de Teste"]) assert.ok(pagina.includes(botao));
   const fluxo = await api("eventos");
@@ -266,7 +269,7 @@ test("HTTP local, QR sem cache, SSE sem segredos, pausa, painel e impressão sim
   assert.equal(qr.headers.get("cache-control"), "no-store");
   assert.equal(qr.headers.get("content-type"), "image/png");
   assert.equal(Buffer.from(await qr.arrayBuffer()).toString("hex", 0, 4), "89504e47");
-  canal.aberta();
+  canal.aberta({ numero: "(38) 99999-9999", conta: "Balcão" });
   assert.equal((await api("whatsapp/qr")).status, 404);
   canal.mensagens(lote(mensagem("segredo-mensagem")));
   assert.equal((await api("whatsapp/pausa", "PUT", { pausada: 1 })).status, 400);
@@ -274,16 +277,85 @@ test("HTTP local, QR sem cache, SSE sem segredos, pausa, painel e impressão sim
   canal.mensagens(lote(mensagem(2)));
   assert.equal(db.prepare("SELECT count(*) FROM mensagens").pluck().get(), 1);
   const status = await (await api("status")).json();
+  assert.equal(status.whatsapp.numero, "(38) 99999-9999");
+  assert.equal(status.whatsapp.conta, "Balcão");
   assert.equal(status.pausada, true);
   assert.equal(status.whatsapp.estado, "conectado");
   assert.equal(status.gemini.estado, "inativo");
   assert.deepEqual(await (await api("whatsapp/pausa", "PUT", { pausada: false })).json(), { pausada: false });
   assert.equal((await api("impressora/teste", "POST", { chave_operacao: "teste" })).status, 202);
   assert.equal((await (await api("status")).json()).impressora.estado, "simulado");
+  canal.fechada(false);
+  await setImmediate();
+  assert.equal((await (await api("status")).json()).whatsapp.estado, "reconectando");
+  await api("whatsapp/conectar", "POST", {});
+  assert.equal(chamadas, 2);
+  canal.qr("segredo-novo");
+  assert.equal((await api("whatsapp/desconectar", "POST", { extra: 1 })).status, 400);
+  const resposta = await api("whatsapp/desconectar", "POST", {});
+  assert.equal(resposta.status, 200);
+  assert.deepEqual(await resposta.json(), { estado: "desconectado", qr: false, numero: null, conta: null,
+    mensagem: "Desconectado. Conecte novamente pelo QR Code." });
+  writeFileSync(join(pasta, "auth_baileys/ficticia"), "teste");
+  assert.equal((await api("whatsapp/desconectar", "POST", {})).status, 200);
+  assert.ok(readdirSync(pasta).some(p => p.startsWith("auth_encerrada_")));
+  assert.deepEqual(readdirSync(join(pasta, "auth_baileys")), []);
   eventos.encerrar();
   const sse = await texto;
   assert.match(sse, /event: whatsapp.qr/);
   assert.match(sse, /event: status/);
+  assert.match(sse, /"disponivel":false/);
+  assert.match(sse, /"estado":"desconectado"/);
   assert.doesNotMatch(sse + JSON.stringify(status) + readFileSync(join(pasta, "logs", "balcao.log"), "utf8"), /segredo-/);
 });
 
+
+test("telefone, dispositivos, LID alternativo e nomes protegidos", async () => {
+  const { extrairTelefoneJid, identificarCliente } = await import("../dist/whatsapp/telefone.js");
+  const { entradas } = await import("../dist/whatsapp/entrada.js");
+  const pn = "5538999999999:2@s.whatsapp.net";
+  assert.equal(extrairTelefoneJid(pn), "(38) 99999-9999");
+  assert.equal(extrairTelefoneJid("553832221234@c.us"), "(38) 3222-1234");
+  assert.equal(extrairTelefoneJid("14155550123@s.whatsapp.net"), "14155550123");
+  for (const valor of [null, b, "123456789@lid", "123456789@g.us", "123456789@broadcast", "123@c.us"]) {
+    assert.equal(extrairTelefoneJid(valor), "");
+  }
+  for (const campo of ["remoteJidAlt", "senderPn", "participantAlt"]) {
+    const m = mensagem(1, b);
+    m.key[campo] = pn;
+    m.pushName = " Maria ";
+    const [entrada] = entradas(lote(m), 0);
+    assert.equal(entrada.telefone, "(38) 99999-9999");
+    assert.equal(entrada.nomeContato, "Maria");
+  }
+  assert.equal(identificarCliente({ telefone: b, nomeCliente: b, nomeContato: "Maria" }).cliente_principal, "Maria");
+  for (const pushName of ["202", b, pn, "CVV 123", "[dados sensíveis removidos]"]) {
+    const [entrada] = entradas(lote({ ...mensagem(1, b), pushName }), 0);
+    assert.equal(entrada.nomeContato, "");
+  }
+});
+
+test("Baileys resolve LID com eventos e consulta assíncrona sem perder a sessão", async t => {
+  const { sessoes, db } = await ambiente(t);
+  const ev = new EventEmitter();
+  const pn = "5538999999999@s.whatsapp.net";
+  const baileys = {
+    useMultiFileAuthState: async () => ({ state: {} }),
+    default: () => ({ ev, user: { id: pn, name: "Loja" }, end() {},
+      signalRepository: { lidMapping: { getPNForLID: async lid => lid === b ? pn : undefined } } })
+  };
+  const c = new Conexao("", (p, a) => abrirSocket(p, a, baileys), sessoes, new Eventos());
+  t.after(() => c.encerrar());
+  c.conectar();
+  await setImmediate();
+  ev.emit("connection.update", { connection: "open" });
+  assert.equal(c.status().numero, "(38) 99999-9999");
+  assert.equal(c.status().conta, "Loja");
+  ev.emit("messages.upsert", lote(mensagem(1, b), mensagem(2, "203@lid")));
+  await setImmediate();
+  ev.emit("lid-mapping.update", { lid: "203@lid", pn: "553832221234@s.whatsapp.net" });
+  ev.emit("messages.upsert", lote(mensagem(1, pn)));
+  assert.deepEqual(db.prepare("SELECT cliente_telefone FROM sessoes ORDER BY id").pluck().all(),
+    ["(38) 99999-9999", "(38) 3222-1234"]);
+  assert.equal(db.prepare("SELECT count(*) FROM mensagens").pluck().get(), 2);
+});

@@ -1,0 +1,7 @@
+BEGIN IMMEDIATE;
+ALTER TABLE sessoes ADD COLUMN cliente_telefone TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessoes ADD COLUMN cliente_nome TEXT NOT NULL DEFAULT '';
+ALTER TABLE pedidos ADD COLUMN cliente_telefone TEXT NOT NULL DEFAULT '';
+ALTER TABLE pedidos ADD COLUMN cliente_nome_contato TEXT NOT NULL DEFAULT '';
+PRAGMA user_version = 4;
+COMMIT;

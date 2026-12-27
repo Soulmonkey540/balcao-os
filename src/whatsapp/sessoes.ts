@@ -1,6 +1,8 @@
 import type Database from "better-sqlite3";
 import { descartar, entradas, type Audio, type Entrada } from "./entrada.js";
 
+import { extrairTelefoneJid } from "./telefone.js";
+
 interface Sessao {
   id: number;
   ultima_atividade_em: number;
@@ -27,6 +29,28 @@ export class Sessoes {
   private pausa: boolean;
   private audios = new Map<number, Map<number, Audio>>();
   private aliases = new Map<string, string>();
+
+  private lidParaTelefone = new Map<string, string>();
+  resolverLid?: (lid: string) => Promise<string | undefined>;
+
+  registrarMapeamento(lid: string, pn: string): void {
+    const telefone = extrairTelefoneJid(pn);
+    if (!telefone || !/^\d+(?::\d+)?@lid$/.test(lid)) return;
+    lid = lid.replace(/:\d+@/, "@");
+    pn = pn.split(/[:@]/)[0] + "@s.whatsapp.net";
+    if (this.lidParaTelefone.has(lid)) return;
+    this.lidParaTelefone.set(lid, telefone);
+    this.vincular(lid, pn);
+    this.db.transaction(() => {
+      const abertas = this.db.prepare<[string, string, string, string], { id: number }>(`
+        UPDATE sessoes SET cliente_telefone=? WHERE encerrada_em IS NULL
+        AND conversa IN (?,?) AND cliente_telefone IN ('',?) RETURNING id`).all(telefone, lid, pn, telefone);
+      for (const { id } of abertas) {
+        this.db.prepare("UPDATE pedidos SET cliente_telefone=? WHERE sessao_id=? AND cliente_telefone=''")
+          .run(telefone, id);
+      }
+    }).immediate();
+  }
 
   constructor(private db: Database.Database, private entregar: (lote: Lote) => void,
               private falha: () => void,
@@ -60,6 +84,14 @@ export class Sessoes {
 
   private conversa = (principal: string, telefone?: string, lid?: string): string => {
     if (!telefone || !lid) return this.aliases.get(principal) ?? principal;
+    if (extrairTelefoneJid(telefone)) {
+      this.registrarMapeamento(lid, telefone);
+      return this.aliases.get(lid) ?? principal;
+    }
+    return this.vincular(lid, telefone);
+  };
+
+  private vincular(lid: string, telefone: string): string {
     // Se o primeiro trecho veio só com LID, mantenha a sessão e seu debounce.
     const aberta = this.db.prepare(`SELECT conversa FROM sessoes WHERE encerrada_em IS NULL
       AND conversa IN (?, ?) ORDER BY conversa = ? DESC LIMIT 1`).pluck().get(lid, telefone, telefone);
@@ -67,20 +99,24 @@ export class Sessoes {
     this.aliases.set(lid, destino);
     this.aliases.set(telefone, destino);
     return destino;
-  };
+  }
 
   receber(evento: unknown): void {
     for (const entrada of entradas(evento, this.corte, this.pausa, this.conversa)) {
+      const lid = entrada.conversa.endsWith("@lid") ? entrada.conversa : "";
+      const telefone = entrada.telefone || this.lidParaTelefone.get(lid) || extrairTelefoneJid(entrada.conversa);
       const agora = Date.now();
       const { timeout } = this.configurar();
       const resultado = this.db.transaction(() => {
         if (this.db.prepare("SELECT 1 FROM mensagens WHERE chave_externa = ?").get(entrada.chave)) return;
         const vencidas = this.expirar(agora, timeout);
-        const sessao = this.db.prepare<[string, number, number], Sessao>(`
-          INSERT INTO sessoes(conversa, iniciada_em, ultima_atividade_em) VALUES (?, ?, ?)
+        const sessao = this.db.prepare<[string, number, number, string, string], Sessao>(`
+          INSERT INTO sessoes(conversa, iniciada_em, ultima_atividade_em, cliente_telefone, cliente_nome) VALUES (?, ?, ?, ?, ?)
           ON CONFLICT(conversa) WHERE encerrada_em IS NULL DO UPDATE SET
+          cliente_telefone = coalesce(nullif(cliente_telefone,''), excluded.cliente_telefone),
+          cliente_nome = coalesce(nullif(excluded.cliente_nome,''), cliente_nome),
           ultima_atividade_em = max(ultima_atividade_em, excluded.ultima_atividade_em)
-          RETURNING id, ultima_atividade_em, ultimo_id_processado`).get(entrada.conversa, agora, agora)!;
+          RETURNING id, ultima_atividade_em, ultimo_id_processado`).get(entrada.conversa, agora, agora, telefone, entrada.nomeContato)!;
         const gravada = this.db.prepare(`INSERT INTO mensagens
           (sessao_id, chave_externa, remetente, tipo, conteudo, enviada_em, recebida_em)
           VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sessao.id, entrada.chave, entrada.remetente,
@@ -88,6 +124,12 @@ export class Sessoes {
         return { vencidas, sessao, mensagem: Number(gravada.lastInsertRowid) };
       }).immediate();
       if (!resultado) { descartar("duplicada"); continue; }
+      if (lid && !telefone && this.resolverLid) {
+        const resolver = this.resolverLid;
+        void resolver(lid).then(pn => {
+          if (pn && resolver === this.resolverLid) this.registrarMapeamento(lid, pn);
+        }).catch(() => {});
+      }
       this.esquecer(resultado.vencidas);
       const id = resultado.sessao.id;
       this.invalidar?.(id);
@@ -184,6 +226,8 @@ export class Sessoes {
     }
     this.audios.clear();
     this.aliases.clear();
+    this.lidParaTelefone.clear();
+    this.resolverLid = undefined;
   }
 }
 

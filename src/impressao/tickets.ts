@@ -1,3 +1,4 @@
+import { camposCliente, comCliente, type DadosCliente } from "../whatsapp/telefone.js";
 import type Database from "better-sqlite3";
 import { renderizar, type Conteudo, type Formato } from "./escpos.js";
 import type { Trabalho } from "./transportes.js";
@@ -32,13 +33,16 @@ export function teste(db: Database.Database, chave: string) {
   }).immediate();
 }
 
-const campos = "id, copia_de, tipo, venda_id, pedido_id, alteracao_id, transporte, estado, erro, criado_em";
+const campos = `t.id,t.copia_de,t.tipo,t.venda_id,t.pedido_id,t.alteracao_id,t.transporte,t.estado,t.erro,t.criado_em,
+  ${camposCliente}`;
+const origem = " FROM tickets t LEFT JOIN pedidos p ON p.id=t.pedido_id LEFT JOIN sessoes s ON s.id=p.sessao_id";
+
 export function recentes(db: Database.Database) {
-  return db.prepare("SELECT " + campos + " FROM tickets ORDER BY id DESC LIMIT 30").all();
+  return db.prepare<[], DadosCliente>("SELECT " + campos + origem + " ORDER BY t.id DESC LIMIT 30").all().map(comCliente);
 }
 
 export function consultar(db: Database.Database, id: number) {
-  const linha = db.prepare<[number], { previa: string }>(
-    "SELECT " + campos + ", previa FROM tickets WHERE id = ?").get(id);
-  return linha && { ...linha, previa: JSON.parse(linha.previa) };
+  const linha = db.prepare<[number], DadosCliente & { previa: string }>(
+    "SELECT " + campos + ", t.previa" + origem + " WHERE t.id = ?").get(id);
+  return linha && { ...comCliente(linha), previa: JSON.parse(linha.previa) };
 }

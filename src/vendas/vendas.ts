@@ -177,6 +177,8 @@ export function resumoDiario(db: Database.Database, dia: unknown = dataLocal(new
   };
 }
 
+import { camposCliente, comCliente, type DadosCliente } from "../whatsapp/telefone.js";
+
 export function listarVendasDia(db: Database.Database, dia: unknown = dataLocal(new Date())) {
   const intervalo = intervaloDia(dia);
   const linhas = db.prepare<[number, number], {
@@ -187,9 +189,10 @@ export function listarVendasDia(db: Database.Database, dia: unknown = dataLocal(
     observacao: string;
     total_centavos: number;
     ticket_id: number | null;
-  }>(`SELECT id, criada_em, pedido_id, pagamento, observacao, total_centavos,
+  } & DadosCliente>(`SELECT ${camposCliente}, vendas.id, criada_em, pedido_id, pagamento, observacao, total_centavos,
         (SELECT id FROM tickets WHERE venda_id = vendas.id AND copia_de IS NULL) AS ticket_id
-      FROM vendas WHERE criada_em >= ? AND criada_em < ? ORDER BY criada_em DESC, id DESC`)
+      FROM vendas LEFT JOIN pedidos p ON p.id=vendas.pedido_id LEFT JOIN sessoes s ON s.id=p.sessao_id
+      WHERE criada_em >= ? AND criada_em < ? ORDER BY criada_em DESC, vendas.id DESC`)
     .all(intervalo.inicio, intervalo.fim);
   const itensConsulta = db.prepare<[number], {
     produto_id: number | null;
@@ -202,7 +205,7 @@ export function listarVendasDia(db: Database.Database, dia: unknown = dataLocal(
   return {
     dia: intervalo.dia,
     vendas: linhas.map(venda => ({
-      ...venda,
+      ...comCliente(venda),
       itens: itensConsulta.all(venda.id).map(item => ({
         ...item,
         baixar_estoque: Boolean(item.baixar_estoque)

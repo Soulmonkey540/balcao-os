@@ -20,6 +20,7 @@ const tabela = document.querySelector("#stkTbody");
 const pendentes = new Map();
 let edicao = null;
 let consulta = 0;
+let sseOffline = false;
 
 function limparFormulario() {
   titulo.textContent = "Cadastro de produto";
@@ -105,7 +106,8 @@ async function ajustar(produto, delta) {
   try {
     await fetchJson("produtos/" + id + "/movimentos", {
       method: "POST",
-      body: movimento
+      body: movimento,
+      signal: AbortSignal.timeout(15000)
     });
     pendentes.delete(id);
     avisar(aviso, "Estoque atualizado.");
@@ -121,8 +123,9 @@ async function ajustar(produto, delta) {
   void carregar();
 }
 
-async function desativar(produto) {
+async function desativar(produto, botaoEl) {
   if (!confirm("Desativar o produto “" + produto.nome + "”?")) return;
+  if (botaoEl) botaoEl.disabled = true;
   try {
     await fetchJson("produtos/" + produto.id, {
       method: "PATCH",
@@ -133,6 +136,8 @@ async function desativar(produto) {
     void carregar();
   } catch (falha) {
     avisar(aviso, falha.definitiva ? falha.message : "Confira a situação do produto.", "error");
+  } finally {
+    if (botaoEl) botaoEl.disabled = false;
   }
 }
 
@@ -233,7 +238,7 @@ function exibir(produtos) {
       const acoesWrap = document.createElement("div");
       acoesWrap.className = "stk-actions";
       botao(acoesWrap, p, "Editar", () => carregarEdicao(p));
-      botao(acoesWrap, p, "Desativar", () => { void desativar(p); });
+      botao(acoesWrap, p, "Desativar", ev => { void desativar(p, ev.currentTarget); });
       tdAcoes.append(acoesWrap);
     }
 
@@ -252,7 +257,13 @@ async function carregar() {
   });
   try {
     const produtos = await fetchJson("produtos?" + parametros);
-    if (atual === consulta) exibir(produtos);
+    if (atual === consulta) {
+      if (sseOffline) {
+        sseOffline = false;
+        avisar(aviso, "");
+      }
+      exibir(produtos);
+    }
   } catch {
     if (atual === consulta) avisar(aviso, "Não foi possível atualizar a lista.", "error");
   }
@@ -268,6 +279,10 @@ function agendarConsulta() {
 }
 
 eventos.addEventListener("open", agendarConsulta);
+eventos.addEventListener("error", () => {
+  sseOffline = true;
+  avisar(aviso, "Sem conexão com o servidor local.", "error");
+});
 eventos.addEventListener("produto.atualizado", agendarConsulta);
 eventos.addEventListener("estoque.atualizado", agendarConsulta);
 

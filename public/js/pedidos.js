@@ -25,6 +25,7 @@ let pedidoSelecionadoId = null;
 let detalheAtual = null;
 let modoTicket = "troca";
 let ticketManualSelecionado = false;
+let ticketManualId = null;
 const conhecidos = new Set();
 
 function habilitarAudio() {
@@ -62,7 +63,8 @@ function rotuloStatus(p) {
 
 function resolverTickets(pedido) {
   const tickets = pedido?.tickets ?? [];
-  const original = tickets.filter(t => t.tipo === "pedido" && t.copia_de === null).at(-1)
+  const original = tickets.find(t => t.tipo === "pedido" && t.copia_de === null && t.estado !== "invalidado")
+    ?? tickets.filter(t => t.tipo === "pedido" && t.copia_de === null).at(-1)
     ?? tickets.filter(t => t.tipo === "pedido").at(-1)
     ?? tickets.at(-1)
     ?? null;
@@ -95,14 +97,34 @@ function atualizarControlesInspetor(pedido) {
 async function selecionarPedido(id, opcoes = {}) {
   const atual = ++versaoDetalhe;
   const trocouPedido = pedidoSelecionadoId !== id;
-  ticketManualSelecionado = false;
+  if (!opcoes.silencioso) {
+    ticketManualSelecionado = false;
+    ticketManualId = null;
+  }
   pedidoSelecionadoId = id;
   renderizarTabela();
   try {
     const pedido = await fetchJson("pedidos/" + id);
     if (atual !== versaoDetalhe) return;
+    const anterior = detalheAtual;
     detalheAtual = pedido;
     const { original, troca, recente } = resolverTickets(pedido);
+    if (opcoes.silencioso) {
+      const ant = resolverTickets(anterior);
+      if (troca && troca.id !== ant.troca?.id) {
+        modoTicket = "troca";
+        ticketManualId = null;
+        atualizarControlesInspetor(pedido);
+        await verTicket(troca.id, { navegar: false, notificar: false, limparAviso: false });
+      } else if (!ticketManualId && recente && recente.copia_de === null && recente.id !== ant.recente?.id) {
+        atualizarControlesInspetor(pedido);
+        await verTicket(recente.id, { navegar: false, notificar: false, limparAviso: false });
+      } else {
+        atualizarControlesInspetor(pedido);
+      }
+      avisar(aviso, "");
+      return;
+    }
     if (opcoes.modo) modoTicket = opcoes.modo;
     else if (trocouPedido) modoTicket = troca ? "troca" : "original";
     else if (troca && modoTicket !== "original") modoTicket = "troca";
@@ -122,20 +144,52 @@ async function selecionarPedido(id, opcoes = {}) {
   }
 }
 
+function limparTextoCliente(valor) {
+  const texto = String(valor ?? "").trim();
+  if (!texto || /@(?:lid|s\.whatsapp\.net|c\.us)\b/i.test(texto)) return "";
+  return texto;
+}
+
+function pareceTelefone(texto) {
+  return /^\+?\(?\d{2,3}\)?[\s\d-]{6,}$/.test(String(texto ?? "").trim());
+}
+
+function identificarCliente(p) {
+  const telefone = limparTextoCliente(p?.telefone_cliente);
+  const nome = limparTextoCliente(p?.nome_cliente) || limparTextoCliente(p?.nome_contato);
+  const principal = limparTextoCliente(p?.cliente_principal) || telefone || nome || "";
+  const secBruto = limparTextoCliente(p?.cliente_secundario) ||
+    (telefone && nome && normalizar(nome) !== normalizar(telefone) ? nome : "");
+  const secundario = normalizar(secBruto) !== normalizar(principal) ? secBruto : "";
+  return { telefone, principal, secundario };
+}
+
 function renderizarTabela() {
-  const termo = normalizar(searchInput.value.trim());
+  const termoBruto = searchInput.value.trim();
+  const termo = normalizar(termoBruto);
+  const termoDigitos = termoBruto.replace(/\D/g, "");
   const filtrados = pedidosCache.filter(p => {
     const tipo = classificarPedido(p);
     if (filtroAtual !== "all" && tipo !== filtroAtual) return false;
     if (!termo) return true;
+    const cli = identificarCliente(p);
     const alvo = normalizar([
       "#" + pad3(p.id),
       String(p.id),
-      p.nome_cliente,
+      cli.telefone,
+      cli.principal,
+      cli.secundario,
+      limparTextoCliente(p.nome_cliente),
+      limparTextoCliente(p.nome_contato),
       p.resumo_curto,
       p.pagamento
     ].join(" "));
-    return alvo.includes(termo);
+    if (alvo.includes(termo)) return true;
+    if (termoDigitos.length >= 3) {
+      const foneDigitos = cli.telefone.replace(/\D/g, "");
+      if (foneDigitos.includes(termoDigitos)) return true;
+    }
+    return false;
   });
 
   countLabel.textContent = filtrados.length + (filtrados.length === 1 ? " registro" : " registros");
@@ -171,11 +225,20 @@ function renderizarTabela() {
     tdHora.textContent = horaLocal(p.criado_em);
 
     const tdCliente = document.createElement("td");
-    const clienteNome = p.nome_cliente || "—";
-    tdCliente.title = clienteNome;
+    tdCliente.className = "cli-cell";
+    const cli = identificarCliente(p);
+    const clientePrincipal = cli.principal || "—";
+    tdCliente.title = cli.secundario ? clientePrincipal + " · " + cli.secundario : clientePrincipal;
     const cliStrong = document.createElement("strong");
-    cliStrong.textContent = clienteNome;
+    cliStrong.className = "cli-main" + (cli.principal && pareceTelefone(cli.principal) ? " mono" : "");
+    cliStrong.textContent = clientePrincipal;
     tdCliente.append(cliStrong);
+    if (cli.secundario) {
+      const cliSub = document.createElement("span");
+      cliSub.className = "cli-sub text-muted";
+      cliSub.textContent = cli.secundario;
+      tdCliente.append(cliSub);
+    }
 
     const tdResumo = document.createElement("td");
     tdResumo.textContent = p.resumo_curto || "—";
@@ -265,7 +328,7 @@ async function atualizarPedidos() {
     }
     renderizarTabela();
     if (detalheAtual?.id === pedidoSelecionadoId) {
-      await selecionarPedido(pedidoSelecionadoId);
+      await selecionarPedido(pedidoSelecionadoId, { silencioso: true });
     }
   } catch {
     avisar(aviso, "Falha ao atualizar os pedidos.", "error");
@@ -293,6 +356,7 @@ for (const btn of document.querySelectorAll("[data-order-filter]")) {
 
 btnModeOriginal.addEventListener("click", () => {
   if (!detalheAtual) return;
+  ticketManualId = null;
   modoTicket = "original";
   atualizarControlesInspetor(detalheAtual);
   const { original } = resolverTickets(detalheAtual);
@@ -301,6 +365,7 @@ btnModeOriginal.addEventListener("click", () => {
 
 btnModeTroca.addEventListener("click", () => {
   if (!detalheAtual) return;
+  ticketManualId = null;
   modoTicket = "troca";
   atualizarControlesInspetor(detalheAtual);
   const { troca } = resolverTickets(detalheAtual);
@@ -321,6 +386,7 @@ btnSendToCaixa.addEventListener("click", async () => {
 window.addEventListener("balcao:ticket-selecionado", async evento => {
   const ticket = evento.detail;
   if (!ticket?.pedido_id) {
+    ticketManualId = null;
     ticketManualSelecionado = true;
     pedidoSelecionadoId = null;
     detalheAtual = null;
@@ -329,6 +395,7 @@ window.addEventListener("balcao:ticket-selecionado", async evento => {
     return;
   }
   ticketManualSelecionado = false;
+  ticketManualId = ticket.id;
   try {
     const pedido = await fetchJson("pedidos/" + ticket.pedido_id);
     pedidoSelecionadoId = pedido.id;

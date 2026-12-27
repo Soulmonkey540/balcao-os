@@ -1,4 +1,4 @@
-import { textoSeguro } from "../impressao/escpos.js";
+import { extrairTelefoneJid, limparNomeContato, sanitizar } from "./telefone.js";
 
 export interface Audio {
   mime: string;
@@ -10,6 +10,8 @@ export interface Audio {
 export interface Entrada {
   audio?: Audio;
   conversa: string;
+  telefone: string;
+  nomeContato: string;
   chave: string;
   remetente: "CLIENTE" | "ATENDENTE";
   tipo: "texto" | "audio";
@@ -36,15 +38,7 @@ function segundos(valor: unknown): number {
   return typeof valor === "number" && Number.isSafeInteger(valor * 1000) && Number.isInteger(valor) ? valor : 0;
 }
 
-export function sanitizar(texto: string): string {
-  const normal = texto.normalize("NFKC").replace(/[\r\n\t]/g, " ").replace(/[\p{Cf}\p{Cc}]/gu, "").trim();
-  const sensivel = /\b(?:cpf|cvv2?|cvc2?|cartão|cartao|validade|senha|código de segurança)\b/i;
-  if (!textoSeguro(normal) || /@(?:s\.whatsapp\.net|lid)\b|\S+@\S+\.\S+/i.test(normal) ||
-      (sensivel.test(normal) && /\p{Nd}/u.test(normal))) {
-    return "[dados sensíveis removidos]";
-  }
-  return normal;
-}
+export { sanitizar } from "./telefone.js";
 
 const envelopes = ["ephemeralMessage", "viewOnceMessage", "viewOnceMessageV2",
   "viewOnceMessageV2Extension", "editedMessage", "documentWithCaptionMessage"];
@@ -97,12 +91,15 @@ export function* entradas(evento: unknown, corte: number, pausa = false,
       continue;
     }
     const outro = individual(chave.remoteJidAlt);
-    const telefone = [principal, outro, ...(chave.fromMe ? [] : [individual(chave.senderPn), individual(mensagem?.senderPn)])]
+    const telefone = [principal, outro, ...(chave.fromMe ? [] : [individual(chave.senderPn), individual(mensagem?.senderPn), individual(chave.participantAlt)])]
       .find(j => j?.endsWith("@s.whatsapp.net"));
     const lid = [principal, outro].find(j => j?.endsWith("@lid"));
     const conversa = resolver(principal, telefone, lid);
     const remetente = chave.fromMe ? "ATENDENTE" : "CLIENTE";
-    const base = { conversa, chave: JSON.stringify([conversa, remetente, chave.id]), enviada: instante * 1000 };
+    const nome = chave.fromMe ? "" : limparNomeContato(mensagem?.pushName);
+    const base = { conversa, telefone: extrairTelefoneJid(telefone),
+      nomeContato: nome === lid?.split("@")[0] ? "" : nome,
+      chave: JSON.stringify([conversa, remetente, chave.id]), enviada: instante * 1000 };
     const dados = desembrulhar(mensagem?.message);
     const texto = [dados?.conversation, objeto(dados?.extendedTextMessage)?.text,
       objeto(dados?.documentMessage)?.caption].find((v): v is string => typeof v === "string" && !!v.trim());

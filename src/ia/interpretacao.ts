@@ -7,7 +7,7 @@ import type { Lote } from "../whatsapp/sessoes.js";
 import type { RetornoGemini } from "./contrato.js";
 import { consultar, ErroGemini, testarConexao, type Opcoes } from "./gemini.js";
 import { baixarAudio, preparar, ultimoPedido } from "./prompt.js";
-import { seguro, validar } from "./validar.js";
+import { validar } from "./validar.js";
 
 export { ErroGemini };
 
@@ -67,12 +67,10 @@ export class Interpretacao {
     const controle = new AbortController();
     const { signal } = controle;
     const log = (mensagem: string) => console.log("[IA] sessão " + sessao + " " + mensagem);
-    let segredo = "";
     let etapa = "preparação";
     try {
       const { chave, modelo } = this.configurar();
       if (!chave) return log("sem_chave_gemini");
-      segredo = chave;
       if (!modelo) return log("sem_modelo_gemini");
       if (this.ativas.has(sessao)) return log("analise_em_curso");
       this.ativas.set(sessao, controle);
@@ -113,13 +111,9 @@ export class Interpretacao {
       if (vigente.efeito) this.eventos.pedido(vigente.efeito);
       this.entregar(resultado);
     } catch (erro) {
-      let motivo = erro instanceof Error ? erro.message : "Erro desconhecido";
-      if (segredo) motivo = motivo.replaceAll(segredo, "[omitida]");
-      for (const m of lote.mensagens) {
-        if (m.conteudo) motivo = motivo.replaceAll(m.conteudo, "[omitido]");
-      }
-      motivo = motivo.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 320);
-      if (!seguro(motivo)) motivo = "Detalhe sensível omitido.";
+      // Provedor e download de mídia podem ecoar fragmentos da conversa ou URLs privadas.
+      const motivo = erro instanceof ErroGemini && erro.status === 404 ? "Modelo indisponível." :
+        erro instanceof ErroGemini && erro.status === 429 ? "Limite de requisições." : "Confira a operação.";
       log(signal.aborted ? "análise cancelada" : "falha na " + etapa +
         (erro instanceof ErroGemini ? " HTTP " + erro.status : "") + " · " + motivo);
       if (!signal.aborted) this.revisoes.set(sessao, "Falha na interpretação. Confira a conversa no WhatsApp.");

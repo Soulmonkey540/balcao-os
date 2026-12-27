@@ -1,5 +1,5 @@
 ﻿$ErrorActionPreference = 'Stop'
-$raiz = $env:BALCAO_UPD_RAIZ
+$raiz = $env:BALCAO_UPD_RAIZ.TrimEnd('\')
 $app = Join-Path $raiz 'app'
 $node = Join-Path $raiz 'runtime\node.exe'
 $env:BALCAO_DATA_DIR = Join-Path $raiz 'data'
@@ -58,6 +58,7 @@ try {
     foreach ($rel in @(
         'package.json', 'dist\main.js', 'public\index.html', 'public\apps\catalogo\index.html',
         'migrations\001_inicial.sql', 'migrations\002_corte.sql', 'migrations\003_onboarding.sql',
+        'migrations\004_cliente_telefone.sql', 'scripts\balcao.ico',
         'scripts\preparar.mjs', 'scripts\imprimir-raw.ps1', 'scripts\atualizar.ps1',
         'node_modules\better-sqlite3\build\Release\better_sqlite3.node'
     )) {
@@ -73,7 +74,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Validação de módulos falhou (Node $LASTEXITCODE)." }
     } finally { Pop-Location }
 
-    $scripts = 'abrir-painel.ps1', 'iniciar-oculto.vbs', 'desinstalar.bat', 'atualizar.bat'
+    $scripts = 'balcao.ico', 'abrir-painel.ps1', 'iniciar-oculto.vbs', 'desinstalar.bat', 'atualizar.bat'
     foreach ($nome in $scripts) {
         Registrar-Etapa "Preparando cópia de $nome"
         [IO.File]::Copy("$novo\scripts\$nome", "$trabalho\$nome")
@@ -111,6 +112,26 @@ try {
         throw
     }
     $preservar = $false
+    if ($env:BALCAO_UPD_SEM_TAREFA -eq '1') {
+        $pastas = @((Join-Path $raiz '_atalhos\Desktop'), (Join-Path $raiz '_atalhos\Programs'))
+        if ($env:BALCAO_UPD_ATALHOS) { $pastas = $env:BALCAO_UPD_ATALHOS -split ';' }
+    } else {
+        $pastas = @([Environment]::GetFolderPath('DesktopDirectory'), [Environment]::GetFolderPath('Programs'))
+    }
+    foreach ($pasta in $pastas) {
+        if ([string]::IsNullOrWhiteSpace($pasta)) { continue }
+        try {
+            $arquivo = Join-Path $pasta 'BalcãoOS.lnk'
+            if (![IO.File]::Exists($arquivo)) { continue }
+            $atalho = (New-Object -ComObject WScript.Shell).CreateShortcut($arquivo)
+            if ($atalho.WorkingDirectory -eq $raiz -or $atalho.Arguments -match ([regex]::Escape($raiz) + '\\')) {
+                $atalho.IconLocation = "$raiz\balcao.ico,0"
+                $atalho.Save()
+            }
+        } catch {
+            Registrar-Etapa 'Não foi possível atualizar o ícone de um atalho.'
+        }
+    }
     Registrar-Etapa "Sucesso na instalação da versão $versao"
     $codigo = 0
 } catch {

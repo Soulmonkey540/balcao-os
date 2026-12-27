@@ -63,7 +63,7 @@ function evidencia(lote: Lote, sinal: RegExp): boolean {
   return lote.mensagens.some(m => {
     if (!m.nova) return false;
     if (m.tipo === "audio") return true;
-    const frase = normal(m.conteudo);
+    const frase = normal(m.conteudo).replace(/\bnao precisa (?:de )?troco\b/g, "");
     return !/\?|\b(nao|talvez|nem|nunca|se|poderia)\b/.test(frase) && sinal.test(frase);
   });
 }
@@ -90,6 +90,9 @@ export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido): Reto
   const erro = new Error("Confira a interpretação.");
   if (!resumo_curto.trim() || (resposta.confianca === "baixa" && acao !== "pedido_confirmado")) throw erro;
   if (acao === "alteracao_pos_pedido" || acao === "cancelamento_pos_pedido") {
+    // Uma solicitação anterior no lote não prevalece sobre uma retratação explícita.
+    if (lote.mensagens.some(m => m.nova && m.tipo === "texto" &&
+        /\b(nao (?:precisa |e pra )?(?:cancel|troc(?!o\b)|alter|mud|tir|remov)\w*|desconsider\w*|deixa como (?:esta|ta|estava|antes))\b/.test(normal(m.conteudo)))) throw erro;
     if (!ultimo || ultimo.estado === "cancelado" || !aviso_operador.trim() ||
         !diferencas.length || diferencas.some(d => !d.trim())) throw erro;
     if (acao === "alteracao_pos_pedido") {

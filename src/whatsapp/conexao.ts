@@ -2,9 +2,13 @@ import QRCode from "qrcode";
 import type { Eventos } from "../http/eventos.js";
 import type { Sessoes } from "./sessoes.js";
 
+import { rotacionarAuth } from "./baileys.js";
+
 interface Avisos {
   qr(codigo?: string): void;
-  aberta(): void;
+  aberta(info?: { numero: string | null; conta: string | null }): void;
+  mapeamento?(lid: string, pn: string): void;
+  resolverLid?(resolver: NonNullable<Sessoes["resolverLid"]>): void;
   fechada(logout: boolean): void;
   mensagens(evento: unknown): void;
   falha(): void;
@@ -18,6 +22,9 @@ export class Conexao {
   private validade?: NodeJS.Timeout;
   private tentativa = 0;
   private codigo?: string;
+  private numero: string | null = null;
+  private conta: string | null = null;
+  private encerrando?: Promise<void>;
   private estado = "desconectado";
   private mensagem = "Conecte pelo QR Code.";
 
@@ -25,7 +32,7 @@ export class Conexao {
               private eventos: Eventos) {}
 
   status() {
-    return { estado: this.estado, mensagem: this.mensagem, qr: Boolean(this.codigo) };
+    return { estado: this.estado, mensagem: this.mensagem, qr: Boolean(this.codigo), numero: this.numero, conta: this.conta };
   }
 
   private informar(estado: string, mensagem: string): void {
@@ -53,7 +60,9 @@ export class Conexao {
   }
 
   conectar(): void {
-    if (this.atual || this.espera) return;
+    if (this.atual || this.encerrando) return;
+    clearTimeout(this.espera);
+    this.espera = undefined;
     const id = ++this.geracao;
     this.informar("conectando", "Conectando…");
     this.atual = this.abrir(this.pasta, {
@@ -63,8 +72,17 @@ export class Conexao {
         if (codigo) this.informar("pareamento", "Leia o QR Code no WhatsApp.");
         else this.informar("conectando", "Finalizando o pareamento…");
       },
-      aberta: () => {
+      resolverLid: resolver => {
+        if (id === this.geracao) this.sessoes.resolverLid = resolver;
+      },
+      mapeamento: (lid, pn) => {
         if (id !== this.geracao) return;
+        try { this.sessoes.registrarMapeamento(lid, pn); } catch { this.falha(); }
+      },
+      aberta: info => {
+        if (id !== this.geracao) return;
+        this.numero = info?.numero ?? null;
+        this.conta = info?.conta ?? null;
         this.tentativa = 0;
         this.trocarQR();
         this.informar("conectado", "Conectado");
@@ -91,12 +109,18 @@ export class Conexao {
 
   private async desligar(repetir: boolean, logout: boolean): Promise<void> {
     const id = ++this.geracao;
+    this.numero = this.conta = null;
+    this.sessoes.resolverLid = undefined;
     this.trocarQR();
+    clearTimeout(this.validade);
     clearTimeout(this.espera);
+    this.espera = undefined;
     try {
       const fechar = await this.atual;
-      await fechar?.(logout);
+      if (fechar) await fechar(logout);
+      else if (logout) await rotacionarAuth(this.pasta);
     } catch {
+      if (!repetir && logout) throw new Error("Falha ao encerrar a sessão.");
       if (id === this.geracao && repetir) this.falha();
       return;
     } finally {
@@ -114,6 +138,16 @@ export class Conexao {
       this.espera = undefined;
       this.conectar();
     }, segundos * 1000);
+  }
+
+  async desconectar(): Promise<void> {
+    if (this.encerrando) return this.encerrando;
+    if (!this.codigo) this.eventos.qr(false);
+    this.encerrando = this.desligar(false, true).then(() => {
+      this.tentativa = 0;
+      this.informar("desconectado", "Desconectado. Conecte novamente pelo QR Code.");
+    }).finally(() => { this.encerrando = undefined; });
+    return this.encerrando;
   }
 
   encerrar(): void {

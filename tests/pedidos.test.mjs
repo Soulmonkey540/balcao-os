@@ -18,7 +18,7 @@ function resposta(acao) {
   return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(valor) }] } }] });
 }
 
-async function ambiente(t, modo_impressao = "aprovacao") {
+async function ambiente(t, modo_impressao = "aprovacao", remoteJid = "101@s.whatsapp.net") {
   const pasta = mkdtempSync(join(tmpdir(), "Balcão integração "));
   let app, origin, canal, acao, numero = 0;
   async function api(rota, dados, status = 200, method = dados ? "POST" : "GET") {
@@ -52,13 +52,13 @@ async function ambiente(t, modo_impressao = "aprovacao") {
   async function receber(tipo, texto, id = String(++numero)) {
     acao = tipo;
     canal.mensagens({ type: "notify", messages: [{
-      key: { id, remoteJid: "101@s.whatsapp.net", fromMe: false },
+      key: { id, remoteJid, fromMe: false }, pushName: "Maria",
       messageTimestamp: Math.floor(Date.now() / 1000), message: { conversation: texto }
     }] });
     t.mock.timers.tick(15000);
     await setImmediate();
   }
-  return { api, receber, origin, get db() { return app.db; }, eventos: app.eventos,
+  return { api, receber, origin, canal, get db() { return app.db; }, eventos: app.eventos,
     async reiniciar() { await fechar(); await abrir(); } };
 }
 
@@ -128,13 +128,14 @@ const venda = { chave_operacao: "venda", pedido_id: 1, pagamento: "Pix",
   itens: [{ produto_id: null, nome: "Bebida", quantidade: 1, unitario_centavos: 650, baixar_estoque: false }] };
 
 test("correção antes da aprovação, venda única, preço e baixa opcional", async t => {
-  const { api, receber } = await ambiente(t);
+  const { api, receber } = await ambiente(t, "aprovacao", "5538999999999@s.whatsapp.net");
   await receber(confirmar, "Confirmado");
   await receber(trocar, "Trocar cola por guaraná");
   assert.equal((await api("tickets/1")).estado, "invalidado");
   await api("tickets/1/aprovar", {}, 409);
   await api("tickets/1/reimprimir", { chave_operacao: "antiga" }, 409);
   assert.equal((await api("tickets/2")).estado, "aguarda_aprovacao");
+  assert.ok((await api("tickets/2")).previa.linhas.some(l => l.texto === "Cliente: (38) 99999-9999"));
   await api("tickets/2/aprovar", {}, 202);
   await api("vendas", { ...venda, versao_pedido: 0 }, 409);
   await api("vendas", { ...venda, pedido_id: null, chave_operacao: "avulsa" }, 201);
@@ -144,6 +145,9 @@ test("correção antes da aprovação, venda única, preço e baixa opcional", a
   const item = { produto_id: produto.id, quantidade: 1, unitario_centavos: produto.preco_centavos, baixar_estoque: true };
   const dados = { ...venda, itens: [item, { ...item, baixar_estoque: false }] };
   assert.deepEqual(await api("vendas", dados, 201), await api("vendas", dados));
+  const historico = (await api("vendas/historico")).vendas;
+  assert.equal(historico[0].cliente_principal, "(38) 99999-9999");
+  assert.equal(historico[1].cliente_principal, "");
   await api("vendas", { ...dados, chave_operacao: "outra" }, 409);
   assert.equal((await consultar()).estoque, 2);
   await receber(cancelar, "Cancela tudo");
@@ -196,4 +200,23 @@ test("falha de gravação reverte pedido e cursor juntos", async t => {
   assert.deepEqual(await a.api("pedidos"), []);
   assert.equal(a.db.prepare("SELECT ultimo_id_processado FROM sessoes").pluck().get(), 0);
   assert.equal((await a.api("status")).gemini.estado, "revisao");
+});
+
+test("LID sem telefone usa nome, mapeamento completa pedido e ticket e legado usa conversa", async t => {
+  const lid = "987654321@lid";
+  const { api, receber, canal, db } = await ambiente(t, "aprovacao", lid);
+  await receber(confirmar, "Confirmado");
+  const antes = await api("pedidos/1");
+  assert.equal(antes.cliente_principal, "Maria");
+  assert.equal(antes.telefone_cliente, "");
+  assert.doesNotMatch(JSON.stringify(antes), /987654321|@lid|whatsapp\.net/);
+  canal.mapeamento(lid, "5538999999999@s.whatsapp.net");
+  assert.equal(db.prepare("SELECT cliente_telefone FROM pedidos").pluck().get(), "(38) 99999-9999");
+  for (const linha of [(await api("pedidos"))[0], await api("pedidos/1"), (await api("tickets"))[0], await api("tickets/1")]) {
+    assert.equal(linha.cliente_principal, "(38) 99999-9999");
+    assert.equal(linha.cliente_secundario, "Maria");
+    assert.doesNotMatch(JSON.stringify(linha), /987654321|@lid|whatsapp\.net/);
+  }
+  db.exec("UPDATE pedidos SET cliente_telefone=''; UPDATE sessoes SET cliente_telefone='', conversa='553832221234@s.whatsapp.net'");
+  assert.equal((await api("pedidos/1")).telefone_cliente, "(38) 3222-1234");
 });

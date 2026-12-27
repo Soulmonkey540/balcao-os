@@ -119,7 +119,8 @@ test("avulsos sem catálogo, meia-noite local e totais por pagamento", async t =
   assert.equal(historico.dia, "2026-03-01");
   assert.equal(historico.vendas.length, 3);
   assert.deepEqual(Object.keys(historico.vendas[0]).sort(),
-    ["criada_em", "id", "itens", "observacao", "pagamento", "pedido_id", "ticket_id", "total_centavos"]);
+    ["cliente_principal", "cliente_secundario", "criada_em", "id", "itens", "observacao", "pagamento",
+      "pedido_id", "telefone_cliente", "ticket_id", "total_centavos"]);
   assert.deepEqual(historico.vendas[0].itens, [
     { produto_id: null, nome: "Avulso", quantidade: 2, unitario_centavos: 300, baixar_estoque: false }
   ]);

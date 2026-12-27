@@ -22,7 +22,7 @@ test("duas inicializações em disco com HTTP local e configuração preservada"
         body: JSON.stringify(dados)
       });
       for (const [pragma, valor] of Object.entries({
-        journal_mode: "wal", user_version: 3, foreign_keys: 1, busy_timeout: 5000
+        journal_mode: "wal", user_version: 4, foreign_keys: 1, busy_timeout: 5000
       })) assert.equal(db.pragma(pragma, { simple: true }), valor);
       assert.equal(db.prepare("SELECT count(*) FROM configuracao").pluck().get(), 1);
       for (const caminho of ["/", "/apps/catalogo"]) {
