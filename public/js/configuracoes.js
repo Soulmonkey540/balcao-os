@@ -36,7 +36,6 @@ let anterior = {};
 let infoAtualizacao = null;
 let chaveTesteBv = null;
 let onboardingCarregado = false;
-let reiniciando = false;
 
 function ativarCategoria(cat) {
   for (const btn of document.querySelectorAll("[data-cfg-cat]")) {
@@ -338,31 +337,25 @@ btnCheckUpdate.addEventListener("click", async () => {
   }
 });
 
-function aguardarReinicio(tentativas = 0) {
-  if (tentativas > 60) {
-    avisar(updStatus, "Tempo esgotado aguardando reinício. Recarregue a página manualmente.", "warn");
-    btnCheckUpdate.disabled = false;
-    return;
-  }
-  setTimeout(async () => {
+async function aguardarReinicio(destino) {
+  const limite = Date.now() + 180000;
+  let caiu = false;
+  while (Date.now() < limite) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
     try {
-      const res = await fetch("/api/status", { cache: "no-store", signal: AbortSignal.timeout(2000) });
-      if (res.ok && reiniciando) {
+      const status = await fetchJson("status", { cache: "no-store", signal: AbortSignal.timeout(2000) });
+      if (status.versao_atual === destino) {
         avisar(updStatus, "Servidor reiniciado! Recarregando…");
-        setTimeout(() => window.location.reload(), 350);
+        window.location.reload();
         return;
       }
-      if (res.ok && tentativas >= 15) {
-        avisar(updStatus, "Servidor ativo. Recarregue a página para concluir.");
-        btnCheckUpdate.disabled = false;
-        return;
-      }
+      if (caiu) break;
     } catch {
-      reiniciando = true;
+      caiu = true;
       avisar(updStatus, "Aplicando atualização e reiniciando o serviço local…");
     }
-    aguardarReinicio(tentativas + 1);
-  }, 1500);
+  }
+  throw new Error("O servidor não confirmou a versão " + destino + ". Consulte data/logs/atualizacao.log.");
 }
 
 btnApplyUpdate.addEventListener("click", async () => {
@@ -379,10 +372,9 @@ btnApplyUpdate.addEventListener("click", async () => {
       body: {},
       signal: AbortSignal.timeout(150000)
     });
-    reiniciando = false;
     avisar(updStatus, "Atualização iniciada para " + res.versao_destino + ". Aguardando reinício…");
     registrarLog("INFO", "Atualização iniciada para v" + res.versao_destino + ".");
-    aguardarReinicio(0);
+    await aguardarReinicio(res.versao_destino);
   } catch (erro) {
     avisar(updStatus, erro.message || "Falha ao iniciar a atualização.", "error");
     btnApplyUpdate.disabled = false;

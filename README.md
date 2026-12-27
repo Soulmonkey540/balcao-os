@@ -123,7 +123,7 @@ npm run build
 npm run release     # executa scripts/pacote.mjs
 ```
 
-A saída é gerada em `pacotes/` com `BalcaoOS-v<versao>-win-x64.zip` e `instalar-balcao-os.bat`, excluindo automaticamente `data/`, `node-win-x64/`, `.env*`, `*.db` e `*.bak`.
+A pasta `pacotes/` recebe `BalcaoOS-v<versao>-win-x64.zip`, seu arquivo `.zip.sha256` e os instaladores `instalar-balcao-os.bat` e `instalar-balcao-os.ps1`. O pacote exclui `data/`, sessões do WhatsApp, logs, bancos locais, `.env*`, backups e `node-win-x64/`.
 
 </details>
 

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { setTimeout as esperar } from "node:timers/promises";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -251,17 +252,38 @@ async function baixarPacote(url: string, caminhoZip: string, enviar: typeof fetc
   }
 }
 
-function localizarScript(raizApp: string): { script: string; raizDestino: string } {
-  const pai = dirname(raizApp);
-  const emApp = basename(raizApp).toLowerCase() === "app";
-  const raizDestino = emApp ? pai : raizApp;
-  const candidatos = emApp
-    ? [join(pai, "atualizar.bat"), join(raizApp, "scripts", "atualizar.bat")]
-    : [join(raizApp, "scripts", "atualizar.bat")];
-  for (const candidato of candidatos) {
-    if (existsSync(candidato)) return { script: candidato, raizDestino };
+export async function dispararAtualizacao(zip: string, raiz: string, versao: string, semTarefa = false): Promise<void> {
+  for (const arquivo of ["atualizar.bat", "app/scripts/atualizar.ps1", "runtime/node.exe"]) {
+    if (!existsSync(join(raiz, arquivo))) {
+      throw new ErroAtualizacao(503, "Instalação incompleta. Falta " + arquivo + ".");
+    }
   }
-  throw new ErroAtualizacao(503, "Script de atualização não encontrado.");
+  // O cmd herdando app como diretório corrente impede o próprio rename no Windows.
+  const pronto = join(dirname(zip), "pronto");
+  const filho = spawn("cmd.exe", ["/d", "/v:off", "/c", "atualizar.bat"], {
+    cwd: raiz,
+    detached: true,
+    stdio: "ignore",
+    windowsHide: true,
+    env: {
+      ...process.env,
+      BALCAO_UPD_ZIP: zip,
+      BALCAO_UPD_RAIZ: raiz,
+      BALCAO_UPD_PID: String(process.pid),
+      BALCAO_UPD_VERSAO: versao,
+      BALCAO_UPD_PRONTO: pronto,
+      BALCAO_UPD_SEM_TAREFA: semTarefa ? "1" : "0"
+    }
+  });
+  let falhou = false;
+  filho.once("error", () => { falhou = true; });
+  filho.unref();
+  // Só liberar o encerramento HTTP quando o PowerShell estiver aguardando este PID.
+  for (let i = 0; i < 150 && !falhou && filho.exitCode === null; i++) {
+    if (existsSync(pronto)) return;
+    await esperar(100);
+  }
+  throw new ErroAtualizacao(503, "O atualizador não iniciou. Consulte data/logs/atualizacao.log.");
 }
 
 export async function aplicarAtualizacao(
@@ -274,28 +296,26 @@ export async function aplicarAtualizacao(
   }
   emAndamento = true;
   let pastaTmp: string | undefined;
+  let etapa = "consultar a versão disponível";
   try {
     const info = await verificarAtualizacao(opcoes);
     if (!info.disponivel || !info.asset_url) {
       throw new ErroAtualizacao(409, "Nenhuma atualização disponível.");
     }
+    etapa = "baixar e gravar o ZIP temporário";
     pastaTmp = mkdtempSync(join(tmpdir(), "balcao-update-"));
     const caminhoZip = join(pastaTmp, "update.zip");
     const enviar = opcoes.enviar ?? fetch;
     await baixarPacote(info.asset_url, caminhoZip, enviar);
+    etapa = "criar o backup do banco";
     const backup = await criarBackup(db, dados);
+    etapa = "iniciar o atualizador do Windows";
     const raizApp = resolve(opcoes.raizApp ?? fileURLToPath(new URL("../", import.meta.url)));
+    const raizDestino = basename(raizApp).toLowerCase() === "app" ? dirname(raizApp) : raizApp;
     if (opcoes.disparar) {
-      const raizDestino = basename(raizApp).toLowerCase() === "app" ? dirname(raizApp) : raizApp;
       await opcoes.disparar(caminhoZip, raizDestino, process.pid);
     } else {
-      const { script, raizDestino } = localizarScript(raizApp);
-      const filho = spawn("cmd.exe", ["/c", script, caminhoZip, raizDestino, String(process.pid)], {
-        detached: true,
-        stdio: "ignore",
-        windowsHide: true
-      });
-      filho.unref();
+      await dispararAtualizacao(caminhoZip, raizDestino, info.versao_disponivel);
     }
     return {
       iniciada: true,
@@ -304,7 +324,8 @@ export async function aplicarAtualizacao(
     };
   } catch (erro) {
     if (pastaTmp) rmSync(pastaTmp, { recursive: true, force: true });
-    throw erro;
+    if (erro instanceof ErroAtualizacao) throw erro;
+    throw new ErroAtualizacao(503, "Falha ao " + etapa + ".");
   } finally {
     emAndamento = false;
   }

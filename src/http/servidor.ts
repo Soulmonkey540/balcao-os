@@ -1,4 +1,4 @@
-import { ErroAtualizacao, verificarAtualizacao, type Atualizador } from "../atualizacao.js";
+import { ErroAtualizacao, lerVersaoAtual, verificarAtualizacao, type Atualizador } from "../atualizacao.js";
 import { listarPedidos, detalhe, alteracoes } from "../pedidos/pedidos.js";
 import { comando, corpo, ErroPedido } from "../pedidos/comandos.js";
 import { ErroGemini, type Interpretacao } from "../ia/interpretacao.js";
@@ -33,6 +33,7 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     void fila.processar().catch(() => log("falha_impressao"));
   }
   const app = express();
+  const versao = lerVersaoAtual();
   app.disable("x-powered-by");
   app.use((req, res, next) => {
     const porta = req.socket.localPort;
@@ -64,6 +65,7 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
       `SELECT estado, erro FROM tickets WHERE transporte = ? AND destino = ?
       ORDER BY atualizado_em DESC, id DESC LIMIT 1`).get(config.transporte, config.destino);
     res.json({
+      versao_atual: versao,
       whatsapp: whatsapp?.status() ?? { estado: "indisponivel", mensagem: "Leitura indisponível.", qr: false },
       pausada: Boolean(config.leitura_pausada),
       primeiro_acesso: !config.onboarding_concluido,

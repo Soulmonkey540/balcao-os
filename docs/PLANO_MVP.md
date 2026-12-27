@@ -546,7 +546,7 @@ Mesma origem, apenas loopback. Validar origem nas mutações, aceitar JSON para 
 | --- | --- |
 | `GET /` | HTML do painel. |
 | `GET /apps/catalogo` | HTML do mini-app. |
-| `GET /api/status` | Estados de `whatsapp`, `gemini` e `impressora`, `pausada`, `primeiro_acesso` e falhas resumidas. |
+| `GET /api/status` | Estados de `whatsapp`, `gemini` e `impressora`, `pausada`, `primeiro_acesso`, falhas resumidas e `versao_atual` do processo para confirmar o reinício sem consultar o GitHub. |
 | `GET /api/configuracao` | Campos públicos da configuração e `chave_configurada` booleana. |
 | `PATCH /api/configuracao` | Somente campos alterados. Preservar a chave quando omitida. Validar modelo, intervalos e destino. |
 | `POST /api/whatsapp/conectar` | Recebe `{}` e retorna 202 com o estado da conexão nova ou existente. |
@@ -565,7 +565,7 @@ Mesma origem, apenas loopback. Validar origem nas mutações, aceitar JSON para 
 | `POST /api/vendas` | Registrar a venda abaixo. Retornar ID, total e ID do comprovante se solicitado. |
 | `POST /api/gemini/teste` | Recebe `{}` ou `{ gemini_chave?, gemini_modelo? }` e testa a geração com um POST mínimo a `generateContent` sem gravar nem ecoar a chave. Retorna `ok`, `modelo` e `latencia_ms` com preferência pelos campos enviados, valores salvos para campos omitidos e `gemini-3.5-flash-lite` para modelo vazio. Erros distinguem chave ou solicitação inválida (400/401), permissão (403), modelo ausente (404), cota (429), resposta inválida (502), rede ou serviço (503) e timeout (504). |
 | `GET /api/atualizacao` | Consulta o último release no GitHub e informa `versao_atual`, `versao_disponivel`, `disponivel` e metadados do pacote `win-x64`. |
-| `POST /api/atualizacao/aplicar` | Recebe `{}`, baixa e valida o `.zip` (`PK\x03\x04`), cria backup pré-atualização em `data/backups/`, dispara `atualizar.bat` desacoplado, responde 202 e encerra o processo de forma limpa. |
+| `POST /api/atualizacao/aplicar` | Recebe `{}`, baixa e valida o `.zip` (`PK\x03\x04`), cria backup em `data/backups/` e dispara `atualizar.bat` desacoplado na raiz da instalação. Responde 202 e encerra o servidor depois que `app/scripts/atualizar.ps1` sinaliza prontidão. O script aguarda o PID, valida a versão e o conteúdo do pacote, troca a aplicação e registra as etapas em `data/logs/atualizacao.log`. |
 | `GET /api/vendas/resumo?dia=AAAA-MM-DD` | Totais do dia local, por padrão hoje. |
 | `GET /api/vendas/historico?dia=AAAA-MM-DD` | Lista vendas do dia local (mais recentes primeiro) com itens e referência do comprovante. |
 | `GET /api/produtos?q=texto&ativos=1` | Lista de produtos por trecho do nome ou código, sem distinguir acentos e maiúsculas. Por padrão, retorna apenas ativos. Use `ativos=0` para incluir os desativados. |

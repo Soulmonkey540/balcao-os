@@ -55,3 +55,11 @@ O pacote `BalcaoOS-v1.0.1-win-x64.zip` e os instaladores BAT e PowerShell foram 
 Com Node.js 22.24.0 local, `npm run typecheck` e `npm run build` passaram. Os 65 testes locais passaram, incluindo o fluxo de dúvida seguido de compra com um único ticket. Os botões de teste, pareamento, conclusão e atualização responderam em simulação com DOM e APIs locais fictícias.
 
 Falta conferir os dois temas, o ajuste da tabela e o console no navegador real. A homologação em loja inclui geração com chave autorizada, pareamento, pedido de ponta a ponta, impressão física e atualização com preservação dos dados.
+
+---
+
+## 5. Publicação da [v1.0.2](https://github.com/Soulmonkey540/balcao-os/releases/tag/v1.0.2)
+
+- O atalho `abrir-painel.ps1` inicia o servidor em segundo plano se estiver parado e espera a porta 3000 responder antes de abrir o painel.
+- No Windows, o atualizador parte da raiz da instalação, aguarda o encerramento do PID e substitui a aplicação e os scripts da raiz com rollback em caso de falha. O diagnóstico fica em `data\logs\atualizacao.log`.
+- Na v1.0.0, execute uma vez o instalador da v1.0.2 na mesma instalação para receber o atualizador corrigido. A pasta `data\` é preservada.
