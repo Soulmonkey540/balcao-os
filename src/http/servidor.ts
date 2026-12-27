@@ -9,7 +9,7 @@ import express, { type ErrorRequestHandler } from "express";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
-import { atualizarConfiguracao, lerConfiguracao, validarChaveGemini, validarModeloGemini } from "../config.js";
+import { atualizarConfiguracao, lerConfiguracao } from "../config.js";
 import type { Log } from "../logs.js";
 import { listar, salvar } from "../catalogo/produtos.js";
 import { ErroCatalogo, movimentar } from "../catalogo/estoque.js";
@@ -160,23 +160,11 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
       res.status(400).json(invalido);
       return;
     }
-    let chaveInformada: string | undefined;
-    let modeloInformado: string | undefined;
-    if (Object.hasOwn(entrada, "gemini_chave")) {
-      if (typeof entrada.gemini_chave !== "string" ||
-          (entrada.gemini_chave !== "" && !validarChaveGemini(entrada.gemini_chave))) {
-        res.status(400).json(invalido);
-        return;
-      }
-      chaveInformada = entrada.gemini_chave;
-    }
-    if (Object.hasOwn(entrada, "gemini_modelo")) {
-      if (typeof entrada.gemini_modelo !== "string" ||
-          (entrada.gemini_modelo !== "" && !validarModeloGemini(entrada.gemini_modelo))) {
-        res.status(400).json(invalido);
-        return;
-      }
-      modeloInformado = entrada.gemini_modelo;
+    const { gemini_chave: chaveInformada, gemini_modelo: modeloInformado } = entrada;
+    if ((chaveInformada !== undefined && typeof chaveInformada !== "string") ||
+        (modeloInformado !== undefined && typeof modeloInformado !== "string")) {
+      res.status(400).json(invalido);
+      return;
     }
     if (!ia) {
       res.status(503).json({ erro: "indisponivel", mensagem: "Interpretação indisponível." });
@@ -264,7 +252,12 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     if (erro instanceof ErroPedido || erro instanceof ErroCatalogo || erro instanceof ErroVenda ||
         erro instanceof ErroAtualizacao || erro instanceof ErroGemini) {
       const codigo = erro.status === 409 ? "conflito"
+        : erro.status === 401 ? "nao_autorizado"
+        : erro.status === 403 ? "sem_permissao"
         : erro.status === 404 ? "nao_encontrado"
+        : erro.status === 429 ? "limite_excedido"
+        : erro.status === 502 ? "resposta_invalida"
+        : erro.status === 504 ? "tempo_esgotado"
         : erro.status === 503 ? "indisponivel"
         : invalido.erro;
       res.status(erro.status).json({ erro: codigo, mensagem: erro.message });

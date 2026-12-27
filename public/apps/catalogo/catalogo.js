@@ -1,5 +1,6 @@
 import { avisar, eventos, fetchJson, parseCentavos, reais } from "/js/api.js";
 
+const titulo = document.querySelector("#stockTitle");
 const formulario = document.querySelector("#stockForm");
 const editIdInput = document.querySelector("#stkEditId");
 const codeInput = document.querySelector("#stkCode");
@@ -21,6 +22,7 @@ let edicao = null;
 let consulta = 0;
 
 function limparFormulario() {
+  titulo.textContent = "Cadastro de produto";
   edicao = null;
   formulario.reset();
   editIdInput.value = "";
@@ -31,6 +33,7 @@ function limparFormulario() {
 }
 
 function carregarEdicao(produto) {
+  titulo.textContent = "Editar produto";
   edicao = produto;
   editIdInput.value = String(produto.id);
   codeInput.value = produto.codigo ?? "";

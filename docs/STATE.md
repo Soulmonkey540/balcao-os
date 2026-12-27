@@ -27,7 +27,7 @@ Este documento registra o status consolidado da implementação e verificação 
 
 ---
 
-## 3. Checklist de validação final
+## 3. Checklist do Bloco 5
 
 > **Nota sobre o runtime local:** todos os comandos `node`/`npm` abaixo utilizam `node_modules\node-win-x64\bin` (`v22.24.0`) no início do `PATH`, conforme `engines.node` (`"20.x || 22.x"`).
 
@@ -38,3 +38,20 @@ Este documento registra o status consolidado da implementação e verificação 
 - [x] **`npm run build`:** compilação para `dist/` sem erros.
 - [x] **`npm test`:** 9 suítes (`atualizacao`, `catalogo`, `db`, `http`, `ia`, `impressao`, `pedidos`, `vendas`, `whatsapp`) executadas e aprovadas (`54/54`).
 - [ ] **Homologação física na loja (pós-entrega):** validar manualmente em máquina de produção Windows 10/11 x64 a tarefa agendada na porta `3000`, cupom em impressora térmica física e pareamento real do WhatsApp.
+
+---
+
+## 4. Publicação da [v1.0.1](https://github.com/Soulmonkey540/balcao-os/releases/tag/v1.0.1)
+
+O pacote `BalcaoOS-v1.0.1-win-x64.zip` e os instaladores BAT e PowerShell foram publicados no GitHub.
+
+- O WhatsApp reconhece `@lid` e `ephemeralMessage` e distingue cliente e atendente.
+- Novas instalações usam `gemini-3.5-flash-lite` e incluem os nomes dos produtos ativos no contexto. As escolhas salvas permanecem intactas. Para testar uma instalação antiga com o novo modelo, selecione o modelo em Configurações, teste a chave e salve.
+- O teste de chave faz uma geração curta. A análise registra o status HTTP e o motivo da falha com proteção da chave. A leitura do JSON reúne partes de texto, ignora pensamentos e aceita cercas Markdown.
+- Pedidos diretos podem incluir troco e endereços em várias linhas. Uma confirmação incerta fica em andamento, sem impressão. Trocas e cancelamentos continuam sujeitos à validação específica.
+- Ao importar da Expedição, o Caixa associa o produto ativo de nome equivalente e usa o preço cadastrado. Em caso de ambiguidade, o operador escolhe o produto. A baixa continua opcional.
+- No Estoque, a busca e os filtros ficam no cabeçalho. A lateral identifica cadastro e edição. A tabela tem largura fixa por coluna e rolagem vertical independente.
+
+Com Node.js 22.24.0 local, `npm run typecheck` e `npm run build` passaram. Os 65 testes locais passaram, incluindo o fluxo de dúvida seguido de compra com um único ticket. Os botões de teste, pareamento, conclusão e atualização responderam em simulação com DOM e APIs locais fictícias.
+
+Falta conferir os dois temas, o ajuste da tabela e o console no navegador real. A homologação em loja inclui geração com chave autorizada, pareamento, pedido de ponta a ponta, impressão física e atualização com preservação dos dados.

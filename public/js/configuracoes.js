@@ -179,7 +179,7 @@ async function testarGemini(inputChave, inputModelo, statusEl, botao) {
   const chave = inputChave.value.trim();
   const modelo = inputModelo.value.trim();
   if (chave) corpo.gemini_chave = chave;
-  if (modelo) corpo.gemini_modelo = modelo;
+  corpo.gemini_modelo = modelo;
   try {
     const res = await fetchJson("gemini/teste", {
       method: "POST",
@@ -394,6 +394,7 @@ eventos.addEventListener("configuracao.atualizada", async () => {
   if (grupo.disabled) return;
   try {
     const cfg = await fetchJson("configuracao");
+    if (grupo.disabled || campos.gemini_chave.value || campos.gemini_modelo.value !== anterior.gemini_modelo) return;
     aplicarNaTela(cfg);
   } catch {
     // Mantém valores atuais.

@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { abrirSocket } from "../dist/whatsapp/baileys.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,6 +52,31 @@ test("silêncio independente, duas direções, duplicata normalizada e limite de
   sessoes.pausar(false);
   tick(1000);
   assert.equal(lotes.length, 2);
+});
+
+test("DM por LID e telefone compartilha lote e deduplicação com envelopes aninhados", async t => {
+  const { sessoes, lotes, tick, db } = await ambiente(t);
+  const logs = t.mock.method(console, "log", () => {});
+  const envolver = (nome, message) => ({ [nome]: { message } });
+  const primeira = mensagem(1, b, false, { conversation: "Suco" });
+  primeira.key.senderPn = "101:3@s.whatsapp.net";
+  const segunda = mensagem(2, b, false, envolver("ephemeralMessage", envolver("viewOnceMessage",
+    envolver("viewOnceMessageV2", envolver("editedMessage", { extendedTextMessage: { text: "Sem gelo" } })))));
+  segunda.key.remoteJidAlt = a;
+  sessoes.receber(lote(primeira, mensagem(1), mensagem(5, b, true), mensagem(6, "3@g.us"),
+    mensagem(7, "status@broadcast"), mensagem(8, "4@newsletter")));
+  tick(5000);
+  sessoes.receber(lote(segunda, mensagem(3, b, false, envolver("documentWithCaptionMessage",
+    { documentMessage: { caption: "Entrega" } })), mensagem(4, a, false, { extendedTextMessage: { text: "Pode fechar" } })));
+  tick(14999);
+  assert.equal(lotes.length, 0);
+  tick(1);
+  assert.equal(lotes.length, 1);
+  assert.equal(db.prepare("SELECT conversa FROM sessoes").pluck().get(), a);
+  assert.deepEqual(lotes[0].mensagens.map(m => m.conteudo), ["Suco", "5", "Sem gelo", "Entrega", "Pode fechar"]);
+  const saida = logs.mock.calls.map(c => c.arguments.join(" ")).join("\n");
+  for (const motivo of ["grupo", "status", "newsletter", "duplicada"]) assert.ok(saida.includes(motivo));
+  assert.doesNotMatch(saida, /Suco|Sem gelo|@lid|whatsapp.net/);
 });
 
 test("filtros de origem, corte, mídia, dados sensíveis e ordem por envio", async t => {
@@ -137,6 +164,41 @@ test("reinício recupera janela pendente, respeita o cursor e encerra sessões v
   quarta.encerrar();
 });
 
+test("515 após QR salva credenciais e reinstala uma vez cada listener no novo socket", async t => {
+  const { sessoes, tick, lotes } = await ambiente(t);
+  const sockets = [];
+  let gravacoes = 0;
+  const baileys = {
+    DisconnectReason: { restartRequired: 515, loggedOut: 401, badSession: 500 },
+    useMultiFileAuthState: async () => ({ state: {}, saveCreds: async () => { gravacoes++; } }),
+    default: () => {
+      const ev = new EventEmitter();
+      sockets.push(ev);
+      return { ev, end: async () => ev.removeAllListeners() };
+    }
+  };
+  const conexao = new Conexao("", (pasta, avisos) => abrirSocket(pasta, avisos, baileys), sessoes, new Eventos());
+  t.after(() => conexao.encerrar());
+  conexao.conectar();
+  await setImmediate();
+  sockets[0].emit("connection.update", { qr: "ficticio" });
+  sockets[0].emit("creds.update", {});
+  sockets[0].emit("connection.update", { connection: "close", lastDisconnect: { error: { output: { statusCode: 515 } } } });
+  await setImmediate();
+  assert.equal(gravacoes, 1);
+  tick(1000);
+  await setImmediate();
+  assert.equal(sockets.length, 2);
+  for (const nome of ["creds.update", "connection.update", "messages.upsert"]) {
+    assert.equal(sockets[1].listenerCount(nome), 1);
+  }
+  sockets[1].emit("connection.update", { connection: "open" });
+  sockets[1].emit("messages.upsert", lote(mensagem(1, b)));
+  tick(15000);
+  assert.equal(lotes.length, 1);
+  assert.equal(conexao.status().estado, "conectado");
+});
+
 test("reconexão crescente limitada, QR temporário, eventos antigos e logout", async t => {
   const { sessoes, tick, db } = await ambiente(t);
   const chamadas = [];
@@ -163,6 +225,8 @@ test("reconexão crescente limitada, QR temporário, eventos antigos e logout", 
   chamadas[0].mensagens(lote(mensagem(1)));
   assert.equal(db.prepare("SELECT count(*) FROM mensagens").pluck().get(), 0);
   chamadas.at(-1).aberta();
+  chamadas.at(-1).mensagens(lote(mensagem(2, b)));
+  assert.equal(db.prepare("SELECT count(*) FROM mensagens").pluck().get(), 1);
   chamadas.at(-1).fechada(true);
   await setImmediate();
   tick(60000);

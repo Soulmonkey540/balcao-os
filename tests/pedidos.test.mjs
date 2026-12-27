@@ -52,7 +52,7 @@ async function ambiente(t, modo_impressao = "aprovacao") {
   async function receber(tipo, texto, id = String(++numero)) {
     acao = tipo;
     canal.mensagens({ type: "notify", messages: [{
-      key: { id, remoteJid: "101@s.whatsapp.net", fromMe: tipo === confirmar },
+      key: { id, remoteJid: "101@s.whatsapp.net", fromMe: false },
       messageTimestamp: Math.floor(Date.now() / 1000), message: { conversation: texto }
     }] });
     t.mock.timers.tick(15000);

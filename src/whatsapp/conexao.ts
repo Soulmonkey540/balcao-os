@@ -85,6 +85,7 @@ export class Conexao {
   }
 
   falha(): void {
+    console.error("[WA] falha na leitura ou gravação local");
     this.informar("falha", "Falha na leitura ou gravação local. Confira o armazenamento.");
   }
 

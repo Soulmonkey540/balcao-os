@@ -15,8 +15,13 @@ export function validarChaveGemini(v: unknown): v is string {
   return texto(v) && /^\S+$/.test(v);
 }
 
-export function validarModeloGemini(v: unknown): v is string {
-  return texto(v) && /^gemini-\d+(?:\.\d+)?-flash(?:-lite)?(?:-(?:preview|latest|\d+))*$/.test(v);
+export const modeloPadraoGemini = "gemini-3.5-flash-lite";
+
+export function normalizarModeloGemini(v: unknown): string | undefined {
+  if (!texto(v)) return;
+  const modelo = v.trim().replace(/^models\//, "");
+  if (modelo === "gemini-flash-latest" || modelo === "gemini-flash-lite-latest" ||
+      /^gemini-\d+(?:\.\d+)?-flash(?:-lite)?(?:-(?:preview|latest|\d+))*$/.test(modelo)) return modelo;
 }
 
 export function resolverPastaDados(raizApp?: string): string {
@@ -34,7 +39,7 @@ export function resolverPastaDados(raizApp?: string): string {
 const validadores: Record<string, (valor: unknown) => boolean> = {
   nome_loja: imprimivel,
   gemini_chave: v => v === null || v === "" || validarChaveGemini(v),
-  gemini_modelo: v => v === "" || validarModeloGemini(v),
+  gemini_modelo: v => v === "" || normalizarModeloGemini(v) !== undefined,
   cardapio_regras: imprimivel,
   incluir_catalogo: flag,
   debounce_s: opcoes(12, 13, 14, 15),

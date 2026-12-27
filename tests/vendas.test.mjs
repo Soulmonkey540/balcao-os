@@ -1,3 +1,4 @@
+import { importarItens } from "../public/js/importar-itens.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -147,4 +148,23 @@ test("comprovante na mesma transação, uma venda e uma baixa por chave", async 
   assert.match(tickets[0].previa, /Café.*6,50.*Avulso.*3,00.*6,00.*12,50.*Pix/);
   assert.equal(db.prepare("SELECT estoque FROM produtos").pluck().get(), 0);
   assert.equal(db.prepare("SELECT count(*) FROM movimentos WHERE item_venda_id IS NOT NULL").pluck().get(), 1);
+});
+
+test("Expedição associa X Bacon ao produto ativo no Caixa e mantém baixa opcional", async t => {
+  const { db, origin, api } = await ambiente(t);
+  salvar(db, { nome: "X Bacon", preco_centavos: 1450, estoque: 3 });
+  const produtos = await (await fetch(origin + "/api/produtos?ativos=1")).json();
+  const importar = (nome, lista = produtos) => importarItens([{ nome, quantidade: 2, observacao: "sem molho" }], lista)[0];
+  for (const nome of ["x-bacon", "X-Bacon", "X  Bacon", "xbacon", "X / BÁCON!"]) {
+    assert.deepEqual(importar(nome), {
+      nome: nome + " · sem molho", quantidade: 2, produto_id: 1, unitario_centavos: 1450,
+      baixar_estoque: false, importado: true
+    });
+  }
+  assert.equal(importar("x-bacon duplo").produto_id, null);
+  assert.equal(importar("x-bacon", [{ ...produtos[0], ativo: false }]).produto_id, null);
+  assert.equal(importar("x-bacon", [...produtos, { ...produtos[0], id: 2 }]).produto_id, null);
+  const { nome, importado, ...linha } = importar("x-bacon");
+  assert.equal((await api(201, { ...venda, itens: [linha] })).total_centavos, 2900);
+  assert.equal(db.prepare("SELECT estoque FROM produtos").pluck().get(), 3);
 });

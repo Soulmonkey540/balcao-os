@@ -1347,43 +1347,95 @@ table.data-table {
    Mini-App Isolado: Estoque (/apps/catalogo)
    ========================================================================== */
 .miniapp-header {
-  height: 44px;
+  flex-wrap: wrap;
   min-height: 44px;
   background-color: var(--surface-alt);
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  padding: 6px 12px;
   gap: 12px;
   flex-shrink: 0;
 }
 
-.miniapp-path {
-  font-size: 11.5px;
-}
-
-.stock-form-bar {
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--border);
-  background-color: var(--surface);
-  display: flex;
-  gap: 6px;
-  align-items: center;
+.miniapp-header .toolbar-group, .miniapp-header .search-stock {
   min-width: 0;
-  flex-shrink: 0;
+  max-width: 100%;
 }
 
-.stk-code {
-  width: 92px;
+.miniapp-header .toolbar-group {
+  flex-wrap: wrap;
 }
 
-.stk-price {
-  width: 102px;
+.stock-sidebar {
+  flex: 0 0 clamp(206px, 21vw, 280px);
+  border-right: 1px solid var(--border);
 }
 
-.stk-num {
-  width: 70px;
+.stock-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 6px;
+  padding: 12px;
+  overflow-y: auto;
+  min-width: 0;
+}
+
+.stock-form .input {
+  width: 100%;
+  min-width: 0;
+  margin-bottom: 6px;
+}
+
+.stock-layout .table-wrap {
+  container-type: inline-size;
+}
+
+@container (width < 860px) {
+  .col-stk-cod { width: 10%; }
+  .col-stk-preco { width: 13%; }
+  .col-stk-qty { width: 18%; }
+  .col-stk-min { width: 10%; }
+  .col-stk-st { width: 12%; }
+  .col-stk-acao { width: 17%; }
+
+  .stock-layout .data-table :is(th, td) {
+    padding-inline: 4px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .stk-actions .btn {
+    max-width: 100%;
+    height: auto;
+    min-height: 24px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .stk-actions, .stk-qty-ctrl {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 800px) {
+  .stock-layout {
+    flex-direction: column;
+  }
+
+  .stock-sidebar {
+    flex-basis: 36%;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .stock-form {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    align-items: center;
+  }
 }
 
 .stk-qty-ctrl {

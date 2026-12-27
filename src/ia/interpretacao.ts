@@ -1,19 +1,15 @@
-import { validarChaveGemini, validarModeloGemini } from "../config.js";
+import { validarChaveGemini } from "../config.js";
 import { decidir } from "../pedidos/pedidos.js";
 import type Database from "better-sqlite3";
 import type { Eventos } from "../http/eventos.js";
 import type { Audio } from "../whatsapp/entrada.js";
 import type { Lote } from "../whatsapp/sessoes.js";
-import { contrato, type RetornoGemini } from "./contrato.js";
-import { consultar, type Opcoes } from "./gemini.js";
+import type { RetornoGemini } from "./contrato.js";
+import { consultar, ErroGemini, testarConexao, type Opcoes } from "./gemini.js";
 import { baixarAudio, preparar, ultimoPedido } from "./prompt.js";
-import { validar } from "./validar.js";
+import { seguro, validar } from "./validar.js";
 
-export class ErroGemini extends Error {
-  constructor(readonly status: 400 | 503, mensagem: string) {
-    super(mensagem);
-  }
-}
+export { ErroGemini };
 
 export interface Integracoes extends Opcoes { baixar?: typeof baixarAudio }
 export interface Resultado { sessao: number; ultimoId: number; interpretacao: RetornoGemini }
@@ -56,40 +52,13 @@ export class Interpretacao {
   }
 
   async testarChave(chaveInformada?: string, modeloInformado?: string): Promise<{ ok: true; modelo: string; latencia_ms: number }> {
-    const salva = this.configurar();
-    const chave = chaveInformada || salva.chave || "";
-    const modelo = modeloInformado || salva.modelo || "gemini-2.5-flash-lite";
+    const salva = chaveInformada === undefined || modeloInformado === undefined ? this.configurar() : undefined;
+    const chave = (chaveInformada ?? salva?.chave ?? "").trim();
     if (!validarChaveGemini(chave)) {
       throw new ErroGemini(400, "Informe ou configure uma chave válida do Gemini.");
     }
-    if (!validarModeloGemini(modelo)) {
-      throw new ErroGemini(400, "Informe um modelo Flash ou Flash-Lite válido.");
-    }
-    const body = JSON.stringify({
-      systemInstruction: {
-        parts: [{
-          text: "Teste de conexão. Retorne exatamente acao ignorar, confianca alta, resumo_curto OK, pedido vazio e alteracao vazia."
-        }]
-      },
-      contents: [{ role: "user", parts: [{ text: "Teste" }] }],
-      generationConfig: { responseMimeType: "application/json", responseJsonSchema: contrato }
-    });
     const inicio = Date.now();
-    try {
-      const valor = await consultar(modelo, chave, body, AbortSignal.timeout(20000), () => {}, {
-        ...this.opcoes,
-        maxTentativas: 0
-      });
-      const loteFicticio: Lote = {
-        sessao: 0,
-        ultimoId: 0,
-        cursor: 0,
-        mensagens: [{ id: 1, remetente: "CLIENTE", tipo: "texto", nova: true, conteudo: "Teste", enviada_em: inicio }]
-      };
-      validar(valor, loteFicticio);
-    } catch {
-      throw new ErroGemini(503, "Falha ao testar a chave do Gemini.");
-    }
+    const modelo = await testarConexao(chave, modeloInformado ?? salva?.modelo ?? "", AbortSignal.timeout(20000), this.opcoes);
     return { ok: true, modelo, latencia_ms: Math.max(0, Date.now() - inicio) };
   }
 
@@ -97,22 +66,33 @@ export class Interpretacao {
     const { sessao, ultimoId, cursor } = lote;
     const controle = new AbortController();
     const { signal } = controle;
+    const log = (mensagem: string) => console.log("[IA] sessão " + sessao + " " + mensagem);
+    let segredo = "";
+    let etapa = "preparação";
     try {
       const { chave, modelo } = this.configurar();
-      if (!chave || !modelo || this.ativas.has(sessao)) return;
+      if (!chave) return log("sem_chave_gemini");
+      segredo = chave;
+      if (!modelo) return log("sem_modelo_gemini");
+      if (this.ativas.has(sessao)) return log("analise_em_curso");
       this.ativas.set(sessao, controle);
       this.publicar();
       const ultimo = ultimoPedido(this.db, sessao);
       const body = await preparar(this.db, lote, ultimo, audios,
         AbortSignal.any([signal, AbortSignal.timeout(30000)]), this.opcoes.baixar);
+      etapa = "consulta ao Gemini";
+      log("consultando Gemini");
       const valor = await consultar(modelo, chave, body, signal, ms => {
         signal.throwIfAborted();
+        log("nova tentativa em " + ms + " ms");
         this.espera.set(sessao, ms);
         this.publicar();
       }, this.opcoes);
       signal.throwIfAborted();
+      etapa = "validação da resposta";
       const interpretacao = validar(valor, lote, ultimo);
       const resultado = { sessao, ultimoId, interpretacao };
+      etapa = "gravação da decisão";
       const vigente = this.db.transaction(() => {
         const valida = this.db.prepare(`SELECT 1 FROM sessoes s, configuracao c
           WHERE s.id = ? AND s.encerrada_em IS NULL AND c.leitura_pausada = 0
@@ -125,11 +105,23 @@ export class Interpretacao {
         this.db.prepare("UPDATE sessoes SET ultimo_id_processado = ? WHERE id = ?").run(ultimoId, sessao);
         return { efeito };
       }).immediate();
-      if (!vigente) return;
+      if (!vigente) return log("lote desatualizado");
+      log(vigente.efeito ? "pedido #" + vigente.efeito.pedido_id + " salvo (" + interpretacao.acao + ")"
+        : "sem pedido (" + interpretacao.acao + ")");
+      etapa = "publicação da decisão";
       this.revisoes.delete(sessao);
       if (vigente.efeito) this.eventos.pedido(vigente.efeito);
       this.entregar(resultado);
-    } catch {
+    } catch (erro) {
+      let motivo = erro instanceof Error ? erro.message : "Erro desconhecido";
+      if (segredo) motivo = motivo.replaceAll(segredo, "[omitida]");
+      for (const m of lote.mensagens) {
+        if (m.conteudo) motivo = motivo.replaceAll(m.conteudo, "[omitido]");
+      }
+      motivo = motivo.replace(/[\p{Cc}\p{Cf}]/gu, " ").slice(0, 320);
+      if (!seguro(motivo)) motivo = "Detalhe sensível omitido.";
+      log(signal.aborted ? "análise cancelada" : "falha na " + etapa +
+        (erro instanceof ErroGemini ? " HTTP " + erro.status : "") + " · " + motivo);
       if (!signal.aborted) this.revisoes.set(sessao, "Falha na interpretação. Confira a conversa no WhatsApp.");
     } finally {
       if (this.ativas.get(sessao) === controle) {

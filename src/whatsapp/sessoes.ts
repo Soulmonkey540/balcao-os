@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { entradas, type Audio, type Entrada } from "./entrada.js";
+import { descartar, entradas, type Audio, type Entrada } from "./entrada.js";
 
 interface Sessao {
   id: number;
@@ -26,6 +26,7 @@ export class Sessoes {
   private tempos = new Map<number, { expirar: NodeJS.Timeout; silencio?: NodeJS.Timeout }>();
   private pausa: boolean;
   private audios = new Map<number, Map<number, Audio>>();
+  private aliases = new Map<string, string>();
 
   constructor(private db: Database.Database, private entregar: (lote: Lote) => void,
               private falha: () => void,
@@ -57,9 +58,19 @@ export class Sessoes {
       AND ultima_atividade_em <= ? RETURNING id`).all(agora, agora - timeout);
   }
 
+  private conversa = (principal: string, telefone?: string, lid?: string): string => {
+    if (!telefone || !lid) return this.aliases.get(principal) ?? principal;
+    // Se o primeiro trecho veio só com LID, mantenha a sessão e seu debounce.
+    const aberta = this.db.prepare(`SELECT conversa FROM sessoes WHERE encerrada_em IS NULL
+      AND conversa IN (?, ?) ORDER BY conversa = ? DESC LIMIT 1`).pluck().get(lid, telefone, telefone);
+    const destino = aberta === lid ? lid : telefone;
+    this.aliases.set(lid, destino);
+    this.aliases.set(telefone, destino);
+    return destino;
+  };
+
   receber(evento: unknown): void {
-    if (this.pausa) return;
-    for (const entrada of entradas(evento, this.corte)) {
+    for (const entrada of entradas(evento, this.corte, this.pausa, this.conversa)) {
       const agora = Date.now();
       const { timeout } = this.configurar();
       const resultado = this.db.transaction(() => {
@@ -76,7 +87,7 @@ export class Sessoes {
             entrada.tipo, entrada.conteudo, entrada.enviada, agora);
         return { vencidas, sessao, mensagem: Number(gravada.lastInsertRowid) };
       }).immediate();
-      if (!resultado) continue;
+      if (!resultado) { descartar("duplicada"); continue; }
       this.esquecer(resultado.vencidas);
       const id = resultado.sessao.id;
       this.invalidar?.(id);
@@ -87,6 +98,7 @@ export class Sessoes {
         this.audios.set(id, mapa);
       }
       this.agendar(resultado.sessao);
+      console.log("[WA] mensagem enfileirada para sessão " + id);
     }
   }
 
@@ -144,6 +156,7 @@ export class Sessoes {
     if (!ultimoId || ultimoId <= sessao.ultimo_id_processado || this.entregues.get(id) === ultimoId) return;
     const mensagens = janela.sort((a, b) => a.enviada_em - b.enviada_em || a.id - b.id)
       .map(m => ({ ...m, nova: m.id > sessao.ultimo_id_processado }));
+    console.log("[WA] debounce concluído para Gemini, sessão " + id);
     this.entregar({ sessao: id, ultimoId, cursor: sessao.ultimo_id_processado, mensagens });
     this.entregues.set(id, ultimoId);
   }
@@ -170,6 +183,7 @@ export class Sessoes {
       this.invalidar?.(id);
     }
     this.audios.clear();
+    this.aliases.clear();
   }
 }
 

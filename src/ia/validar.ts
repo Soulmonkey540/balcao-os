@@ -11,7 +11,7 @@ type Esquema =
 
 export function seguro(valor: string): boolean {
   return sanitizar(valor) !== "[dados sensíveis removidos]" &&
-    !/[\p{Cc}\p{Cf}]|\b(?:cpf|cvv2?|cvc2?|senha|validade|código de segurança)\b/iu.test(valor);
+    !/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\p{Cf}]|\b(?:cpf|cvv2?|cvc2?|senha|validade|código de segurança)\b/iu.test(valor);
 }
 
 function atende(regra: Esquema, valor: unknown): boolean {
@@ -31,7 +31,7 @@ function atende(regra: Esquema, valor: unknown): boolean {
 export function lerPedido(valor: unknown): PedidoExtraido {
   if (!atende(pedido, valor)) throw new Error("Pedido inválido.");
   const dados = valor as PedidoExtraido;
-  if (/\p{Nd}/u.test(dados.pagamento) || dados.itens.some(i => !i.nome.trim())) {
+  if (dados.itens.some(i => !i.nome.trim())) {
     throw new Error("Confira os itens e a forma de pagamento.");
   }
   return dados;
@@ -68,6 +68,19 @@ function evidencia(lote: Lote, sinal: RegExp): boolean {
   });
 }
 
+function confirmou(lote: Lote): boolean {
+  const novas = lote.mensagens.filter(m => m.nova);
+  const textos = novas.filter(m => m.tipo === "texto").map(m => normal(m.conteudo));
+  if (textos.some(t => /\b(nao|nem|nunca|talvez|depende|desconsider\w*|deixa pra la)\b/.test(t))) return false;
+  if (novas.some(m => m.tipo === "audio")) return true;
+  return textos.some(t => t.split(/(?<=[.!?])\s*/).some(frase => {
+    if (/\?|\b(se(?! possivel\b)|poderia|quanto|sera que|gostaria de saber)\b/.test(frase)) return false;
+    if (/\b(quero (saber|ver|consultar)|cardapio|menu|precos?|valor(?:es)?|orcamento)\b/.test(frase)) return false;
+    return /\b(confirmo|confirmad[oa]|fechad[oa]|fechou|combinado|pode (fechar|confirmar|mandar|enviar|preparar|fazer)|pedido aceito)\b/.test(frase) ||
+      /\b(quero|vou querer|manda|mande|envia|envie|prepara|separa)\s+\w|(?:^|\s)(pra|para) (entregar|retirar|entrega|retirada)\b/.test(frase);
+  }));
+}
+
 export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido): RetornoGemini {
   if (!atende(contrato, valor)) throw new Error("Formato inválido.");
   const resposta = valor as RetornoGemini;
@@ -75,7 +88,7 @@ export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido): Reto
   const atual = lerPedido(resposta.pedido);
   const { houve_troca, aviso_operador, diferencas } = alteracao;
   const erro = new Error("Confira a interpretação.");
-  if (!resumo_curto.trim() || resposta.confianca === "baixa") throw erro;
+  if (!resumo_curto.trim() || (resposta.confianca === "baixa" && acao !== "pedido_confirmado")) throw erro;
   if (acao === "alteracao_pos_pedido" || acao === "cancelamento_pos_pedido") {
     if (!ultimo || ultimo.estado === "cancelado" || !aviso_operador.trim() ||
         !diferencas.length || diferencas.some(d => !d.trim())) throw erro;
@@ -96,9 +109,11 @@ export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido): Reto
       return { ...resposta, acao: "ignorar" };
     }
     if (acao === "pedido_confirmado" && (!atual.itens.length ||
-        lote.mensagens.some(m => m.nova && /\b(cancel\w*|desist\w*|trocar|troca)\b/.test(normal(m.conteudo))) ||
-        (ultimo && !evidencia(lote, /\b(novo|outro|mais um|de novo|repetir|novamente|segunda compra)\b/)) ||
-        !evidencia(lote, /\b(confirmo|confirmad[oa]|fechad[oa]|fechou|combinado|pode (fechar|confirmar|mandar|enviar|preparar|fazer)|pedido aceito)\b/))) throw erro;
+        lote.mensagens.some(m => m.nova && /\b(cancel\w*|desist\w*|troc(?:a\w*|o por)|substitu\w*|alterar|mudar)\b/.test(normal(m.conteudo))) ||
+        (ultimo && !evidencia(lote, /\b(novo|outro|mais um|de novo|repetir|novamente|segunda compra)\b/)))) throw erro;
+    if (acao === "pedido_confirmado" && (resposta.confianca === "baixa" || !confirmou(lote))) {
+      return { ...resposta, acao: "em_andamento" };
+    }
   }
   return resposta;
 }

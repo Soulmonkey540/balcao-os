@@ -1,3 +1,4 @@
+import { importarItens } from "./importar-itens.js";
 import { avisar, eventos, fetchJson, horaLocal, mostrarTela, normalizar, pad3, parseCentavos, reais, registrarLog } from "./api.js";
 
 const buscar = seletor => document.querySelector(seletor);
@@ -69,16 +70,7 @@ export async function importar(pedido) {
   buscar("#pagamento").value = pedido.atual.pagamento || "";
   buscar("#observacao").value = pedido.atual.observacoes || "";
   avisar(resultado, "");
-  for (const i of pedido.atual.itens) {
-    itens.push({
-      nome: [i.nome, i.observacao].filter(Boolean).join(" · "),
-      quantidade: i.quantidade,
-      produto_id: null,
-      unitario_centavos: null,
-      baixar_estoque: false,
-      importado: true
-    });
-  }
+  itens.push(...importarItens(pedido.atual.itens, produtos));
   mostrarItens();
   mostrarTela("caixa");
 }

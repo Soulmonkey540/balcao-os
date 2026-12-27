@@ -7,13 +7,13 @@ import { setImmediate } from "node:timers/promises";
 import { iniciar } from "../dist/main.js";
 import { abrirBanco } from "../dist/db/conexao.js";
 import { Interpretacao } from "../dist/ia/interpretacao.js";
-import { consultar } from "../dist/ia/gemini.js";
+import { consultar, ErroGemini, testarConexao } from "../dist/ia/gemini.js";
 import { contrato } from "../dist/ia/contrato.js";
 import { validar } from "../dist/ia/validar.js";
 import { Eventos } from "../dist/http/eventos.js";
 import { Sessoes } from "../dist/whatsapp/sessoes.js";
 
-const modelo = "gemini-2.5-flash-lite";
+const modelo = "gemini-3.5-flash-lite";
 const chave = "segredo-ficticio";
 const pedido = nome => ({
   nome_cliente: "", endereco: "", pagamento: "Pix", observacoes: "", horario: "",
@@ -35,6 +35,36 @@ const lote = conteudo => ({ sessao: 1, ultimoId: 1, cursor: 0,
 const resposta = valor => Response.json({ candidates: [
   { finishReason: "STOP", content: { parts: [{ text: JSON.stringify(valor) }] } }
 ] });
+const baseModelos = "https://generativelanguage.googleapis.com/v1beta/models/";
+
+test("teste de chave e interpretação usam o mesmo modelo na URL, com ou sem models/", async () => {
+  for (const nome of [modelo, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-flash-latest", "gemini-flash-lite-latest"]) {
+    for (const entrada of [nome, "  models/" + nome + "  "]) {
+      const chamadas = [];
+      const enviar = async (url, { method, headers, body }) => {
+        chamadas.push({ url, method, headers, body });
+        return resposta(retorno());
+      };
+      const { signal } = new AbortController();
+      assert.equal(await testarConexao(chave, entrada, signal, { enviar }), nome);
+      await consultar(entrada, chave, "{}", signal, assert.fail, { enviar });
+      assert.deepEqual(chamadas, [
+        { url: baseModelos + nome + ":generateContent", method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
+          body: JSON.stringify({ contents: [{ parts: [{ text: "ok" }] }], generationConfig: { maxOutputTokens: 1 } }) },
+        { url: baseModelos + nome + ":generateContent", method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": chave }, body: "{}" }
+      ]);
+    }
+  }
+});
+
+test("teste de chave exige resposta de geração e rejeita só metadados", async () => {
+  for (const [dados, status] of [[{}, 502], [{ supportedGenerationMethods: ["generateContent"] }, 502]]) {
+    await assert.rejects(testarConexao(chave, modelo, new AbortController().signal,
+      { enviar: async () => Response.json(dados) }), { status });
+  }
+});
 
 test("o JSON Schema enviado corresponde ao plano e as cinco ações passam pelo cliente e pela validação", async () => {
   const plano = readFileSync("docs/PLANO_MVP.md", "utf8").replaceAll("\r\n", "\n").split("### JSON Schema da saída")[1];
@@ -52,7 +82,7 @@ test("recusa estrutura, dados indevidos, contradições, baixa confiança e muda
   const confirmar = retorno("pedido_confirmado", "Cola");
   for (const alterar of [
     r => r.extra = true, r => r.pedido.itens[0].extra = true, r => delete r.pedido.horario,
-    r => r.confianca = "baixa", r => r.acao = "imprimir", r => r.alteracao.houve_troca = 1,
+    r => r.acao = "imprimir", r => r.alteracao.houve_troca = 1,
     r => r.resumo_curto = " ", r => r.pedido.pagamento = "4111 1111 1111 1111",
     r => r.pedido.observacoes = "123.456.789-10", r => r.pedido.nome_cliente = "CVV 123",
     r => r.pedido.endereco = "\x1b@", r => r.pedido.itens[0].nome = " ",
@@ -62,7 +92,7 @@ test("recusa estrutura, dados indevidos, contradições, baixa confiança e muda
     alterar(alterado);
     assert.throws(() => validar(alterado, lote("Confirmado")));
   }
-  assert.throws(() => validar(confirmar, lote("Pode fechar?")));
+  assert.throws(() => validar({ ...troca, confianca: "baixa" }, lote("Troca a cola por guaraná"), ultimo));
   assert.throws(() => validar(retorno("pedido_confirmado"), lote("Confirmado")));
   assert.throws(() => validar(troca, lote("Trocar")));
   assert.throws(() => validar(troca, lote("Não troca"), ultimo));
@@ -126,7 +156,7 @@ test("painel e SQLite em disco, áudio transitório, catálogo opcional, SSE e f
   });
   const fluxo = (await api("/api/eventos")).text();
   const config = await api("/api/configuracao", "PATCH", {
-    gemini_modelo: modelo, gemini_chave: chave, incluir_catalogo: true, cardapio_regras: "Entrega local"
+    gemini_modelo: "models/" + modelo, gemini_chave: chave, incluir_catalogo: true, cardapio_regras: "Entrega local"
   });
   assert.equal(config.status, 200);
   assert.doesNotMatch(await config.text(), /segredo/);
@@ -143,11 +173,14 @@ test("painel e SQLite em disco, áudio transitório, catálogo opcional, SSE e f
   t.mock.timers.tick(15000);
   await setImmediate();
   assert.equal(resultados.length, 1);
-  const { url, headers, body } = chamadas[0];
-  assert.ok(url.endsWith(modelo + ":generateContent"));
-  assert.equal(headers["x-goog-api-key"], chave);
+  const { url, method, headers, body } = chamadas[0];
+  assert.equal(url, baseModelos + modelo + ":generateContent");
+  assert.equal(method, "POST");
+  assert.deepEqual(headers, { "Content-Type": "application/json", "x-goog-api-key": chave });
   assert.doesNotMatch(url + body, /segredo-ficticio|12345|Oculto|whatsapp.net|123\.456|mediaKey/);
-  for (const campo of ["CLIENTE", "ATENDENTE", "Entrega local", "Suco", "audio/ogg",
+  assert.deepEqual(JSON.parse(JSON.parse(body).contents[0].parts[1].text),
+    { remetente: "ATENDENTE", nova: true, conteudo: "segredo-conversa" });
+  for (const campo of ["CLIENTE", "Entrega local", "Suco", "audio/ogg",
     Buffer.from("voz-ficticia").toString("base64")]) assert.ok(body.includes(campo));
   assert.deepEqual(JSON.parse(body).generationConfig.responseJsonSchema, contrato);
   assert.equal(db.prepare("SELECT conteudo FROM mensagens WHERE tipo='audio'").pluck().get(), "[áudio]");
@@ -175,6 +208,8 @@ test("painel e SQLite em disco, áudio transitório, catálogo opcional, SSE e f
 async function ambiente(t, enviar) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1700000000000 });
   const db = await abrirBanco(":memory:");
+  assert.deepEqual(db.prepare("SELECT gemini_modelo, incluir_catalogo FROM configuracao").get(),
+    { gemini_modelo: modelo, incluir_catalogo: 1 });
   db.prepare("UPDATE configuracao SET gemini_chave = ?, gemini_modelo = ?").run(chave, modelo);
   const resultados = [];
   const ia = new Interpretacao(db, new Eventos(), r => resultados.push(r), { enviar });
@@ -188,6 +223,30 @@ async function ambiente(t, enviar) {
     async aguardar(ms = 15000) { t.mock.timers.tick(ms); await setImmediate(); }
   };
 }
+
+test("DM lê chave, modelo e cardápio do SQLite ao terminar o debounce e salva o pedido", async t => {
+  const logs = t.mock.method(console, "log", () => {});
+  const chamadas = [];
+  const { sessoes, aguardar, db } = await ambiente(t, async (url, opcoes) => {
+    chamadas.push({ url, ...opcoes });
+    return resposta(retorno("pedido_confirmado", "Suco"));
+  });
+  const dm = mensagem("dm", { ephemeralMessage: { message: { conversation: "Suco, pode fechar" } } });
+  dm.key.remoteJid = "202@lid";
+  sessoes.receber({ type: "notify", messages: [dm] });
+  await aguardar(5000);
+  db.prepare("UPDATE configuracao SET gemini_chave=?, gemini_modelo=?, cardapio_regras=?")
+    .run("nova-chave-ficticia", "gemini-2.5-flash", "Suco de uva");
+  await aguardar(10000);
+  assert.equal(chamadas.length, 1);
+  assert.equal(chamadas[0].headers["x-goog-api-key"], "nova-chave-ficticia");
+  assert.equal(chamadas[0].url, baseModelos + "gemini-2.5-flash:generateContent");
+  assert.match(chamadas[0].body, /Suco de uva/);
+  assert.equal(db.prepare("SELECT count(*) FROM pedidos").pluck().get(), 1);
+  const saida = logs.mock.calls.map(c => c.arguments.join(" ")).join("\n");
+  assert.match(saida, /pedido #1 salvo/);
+  assert.doesNotMatch(saida, /nova-chave|Suco|@lid/);
+});
 
 test("mensagem nova e pausa abortam chamadas antigas, retomada só aceita a janela atual", async t => {
   const pendentes = [];
@@ -229,12 +288,13 @@ test("áudio ausente após reiniciar exige revisão sem chamar o Gemini nem avan
   assert.equal(db.prepare("SELECT ultimo_id_processado FROM sessoes").pluck().get(), 0);
 });
 
-test("último pedido vem da sessão, sem catálogo por padrão e com alerta persistente", async t => {
+test("último pedido vem da sessão, com catálogo desabilitado e com alerta persistente", async t => {
   let contexto;
   const { sessoes, resultados, aguardar, db } = await ambiente(t, async (_, { body }) => {
     contexto = JSON.parse(JSON.parse(body).contents[0].parts[0].text);
     return resposta(troca);
   });
+  db.exec("UPDATE configuracao SET incluir_catalogo=0");
   sessoes.receber({ type: "notify", messages: [mensagem("original", { conversation: "Confirmado" })] });
   db.prepare(`INSERT INTO pedidos(sessao_id,lote_final_id,estado,confianca,resumo_curto,
     original_json,atual_json,criado_em,atualizado_em) VALUES(1,1,'confirmado','alta','Resumo',?,?,1,1)`
@@ -255,12 +315,15 @@ test("último pedido vem da sessão, sem catálogo por padrão e com alerta pers
 test("POST /api/gemini/teste valida chave informada, salva, erros e não vaza segredo", async t => {
   const pasta = mkdtempSync(join(tmpdir(), "balcao-ia-teste-"));
   const chavesRecebidas = [];
-  let falhar = false;
+  let falhar = 0;
+  let destino;
   const { servidor, eventos } = await iniciar(pasta, 0, async () => async () => {}, {
     enviar: async (_url, opcoes) => {
       chavesRecebidas.push(opcoes.headers["x-goog-api-key"]);
-      if (falhar) return new Response("erro-com-" + opcoes.headers["x-goog-api-key"], { status: 503 });
-      return resposta(retorno("ignorar"));
+      destino = _url;
+      if (falhar instanceof Error) throw falhar;
+      if (falhar) return new Response("erro-com-" + opcoes.headers["x-goog-api-key"], { status: falhar });
+      return Response.json({ candidates: [{ finishReason: "MAX_TOKENS" }] });
     }
   });
   t.after(async () => {
@@ -282,7 +345,7 @@ test("POST /api/gemini/teste valida chave informada, salva, erros e não vaza se
 
   // Chave informada sem gravar -> 200
   const chaveTemp = "chave-temp-nao-salvar";
-  const okInformada = await post("/api/gemini/teste", { gemini_chave: chaveTemp, gemini_modelo: modelo });
+  const okInformada = await post("/api/gemini/teste", { gemini_chave: " " + chaveTemp + " ", gemini_modelo: modelo + " " });
   assert.equal(okInformada.status, 200);
   const textoInformada = await okInformada.text();
   assert.doesNotMatch(textoInformada, /chave-temp-nao-salvar/);
@@ -291,18 +354,124 @@ test("POST /api/gemini/teste valida chave informada, salva, erros e não vaza se
   assert.equal(jsonInformada.modelo, modelo);
   assert.equal(typeof jsonInformada.latencia_ms, "number");
 
+  assert.equal((await post("/api/gemini/teste", {})).status, 400);
+  const vazio = await post("/api/gemini/teste", { gemini_chave: chaveTemp, gemini_modelo: "" });
+  assert.equal((await vazio.json()).modelo, modelo);
+  assert.equal(destino, baseModelos + modelo + ":generateContent");
+
   // Salva chave no banco e testa com {}
-  assert.equal((await post("/api/configuracao", { gemini_chave: chave, gemini_modelo: modelo }, "PATCH")).status, 200);
+  const outro = "gemini-2.5-flash";
+  assert.equal((await post("/api/configuracao", { gemini_chave: chave, gemini_modelo: outro }, "PATCH")).status, 200);
   const okSalva = await post("/api/gemini/teste", {});
   assert.equal(okSalva.status, 200);
+  assert.equal(destino, baseModelos + outro + ":generateContent");
   assert.doesNotMatch(await okSalva.text(), new RegExp(chave));
 
-  // Falha do provedor -> 503 sem repetição e sem vazar a chave
-  falhar = true;
-  const chamadasAntes = chavesRecebidas.length;
-  const erroProvedor = await post("/api/gemini/teste", {});
-  assert.equal(erroProvedor.status, 503);
-  assert.equal(chavesRecebidas.length - chamadasAntes, 1);
-  assert.doesNotMatch(await erroProvedor.text(), new RegExp(chave));
-  assert.deepEqual(chavesRecebidas, [chaveTemp, chave, chave]);
+  assert.deepEqual(chavesRecebidas, [chaveTemp, chaveTemp, chave]);
+  for (const gemini_modelo of [modelo, " models/" + modelo + " ", "", "  "]) {
+    const teste = await post("/api/gemini/teste", { gemini_chave: chaveTemp, gemini_modelo });
+    assert.equal(teste.status, 200);
+    assert.equal((await teste.json()).modelo, modelo);
+    assert.equal(chavesRecebidas.at(-1), chaveTemp);
+    assert.equal(destino, baseModelos + modelo + ":generateContent");
+  }
+  const alias = "gemini-flash-lite-latest";
+  assert.equal((await post("/api/gemini/teste", { gemini_modelo: "models/" + alias })).status, 200);
+  assert.equal(destino, baseModelos + alias + ":generateContent");
+  assert.equal(chavesRecebidas.at(-1), chave);
+  assert.equal((await post("/api/gemini/teste", { gemini_modelo: "models/models/" + modelo })).status, 400);
+  assert.equal((await post("/api/gemini/teste", { gemini_chave: " " })).status, 400);
+
+  for (const [status, motivo, falha = status] of [
+    [400, /inválida/], [401, /inválida/], [403, /sem permissão/], [404, /não encontrado/],
+    [429, /Cota/], [503, /indisponível/], [503, /rede/, new TypeError()],
+    [504, /Tempo esgotado/, new DOMException("", "TimeoutError")]
+  ]) {
+    falhar = falha;
+    const antes = chavesRecebidas.length;
+    const erro = await post("/api/gemini/teste", {});
+    assert.equal(erro.status, status);
+    assert.equal(chavesRecebidas.length, antes + 1);
+    const corpo = await erro.json();
+    assert.match(corpo.mensagem, motivo);
+    assert.doesNotMatch(JSON.stringify(corpo), new RegExp(chave));
+  }
+});
+
+test("Gemini preserva o motivo e o HTTP sem expor a chave, inclusive após tentativas", async () => {
+  for (const status of [404, 429, 500]) {
+    let chamadas = 0;
+    await assert.rejects(consultar(modelo, chave, "{}", new AbortController().signal, () => {}, {
+      enviar: async () => {
+        chamadas++;
+        return Response.json({ error: { message: "Modelo indisponível para " + chave } }, { status });
+      },
+      aguardar: async () => {}
+    }), erro => erro instanceof ErroGemini && erro.status === status &&
+      erro.message.includes("Modelo indisponível") && !erro.message.includes(chave));
+    assert.equal(chamadas, status === 404 ? 1 : 4);
+  }
+});
+
+test("ignora pensamento e mídia e reúne o JSON cercado entre partes de texto", async () => {
+  const parts = [{ thought: true, text: "interno" }, { text: '```json\n{"a' },
+    { inlineData: {} }, { text: 'cao":"ignorar"}\n```' }];
+  const valor = await consultar(modelo, chave, "{}", new AbortController().signal, assert.fail, {
+    enviar: async () => Response.json({ candidates: [{ finishReason: "STOP", content: { parts } }] })
+  });
+  assert.deepEqual(valor, { acao: "ignorar" });
+});
+
+test("pedido natural permite troco e endereço multilinha sem liberar dúvidas, troca ou negação", () => {
+  const valor = retorno("pedido_confirmado", "X Bacon");
+  valor.pedido.endereco = "Rua A, 1\r\nCasa B";
+  valor.pedido.observacoes = "Portão azul\n\tCampainha";
+  for (const pagamento of ["Dinheiro (troco para 100)", "Dinheiro - troco p/ 50"]) {
+    valor.pedido.pagamento = pagamento;
+    for (const frase of ["Quero um x-bacon", "Manda um X Bacon pra entregar", "Vou querer um X Bacon",
+      "Quero um X Bacon, se possível sem sal", "1 X Bacon pra retirar", "Tudo bem? Quero um X Bacon. Se possível, sem sal."]) {
+      assert.equal(validar(valor, lote(frase)).acao, "pedido_confirmado");
+    }
+  }
+  for (const frase of ["Pode fechar?", "Quanto custa?", "Quero saber o preço", "Não quero mais",
+    "Se tiver desconto quero um", "Manda o cardápio", "Me manda os preços", "Tem pra entregar?"]) {
+    assert.equal(validar(valor, lote(frase)).acao, "em_andamento");
+  }
+  assert.equal(validar({ ...valor, confianca: "baixa" }, lote("Confirmo")).acao, "em_andamento");
+  for (const frase of ["Quero cancelar", "Quero trocar o lanche"]) {
+    assert.throws(() => validar(valor, lote(frase)));
+  }
+});
+
+test("terminal informa o erro da consulta sem chave ou conversa", async t => {
+  const logs = t.mock.method(console, "log", () => {});
+  const { sessoes, aguardar } = await ambiente(t, async () => Response.json({
+    error: { message: "Modelo indisponível " + chave + " texto-reservado" }
+  }, { status: 404 }));
+  sessoes.receber({ type: "notify", messages: [mensagem("pedido", { conversation: "texto-reservado" })] });
+  await aguardar();
+  const saida = logs.mock.calls.map(c => c.arguments.join(" ")).join("\n");
+  assert.match(saida, /HTTP 404.*Modelo indisponível/);
+  assert.doesNotMatch(saida, /segredo-ficticio|texto-reservado/);
+});
+
+test("confirmação incerta não trava a sessão e só a compra clara gera ticket", async t => {
+  const valor = retorno("pedido_confirmado", "X Bacon");
+  valor.pedido.pagamento = "Dinheiro (troco para 100)";
+  valor.pedido.endereco = "Rua A, 1\nCasa B";
+  const { sessoes, aguardar, db, ia, resultados } = await ambiente(t, async () => resposta(valor));
+  const enviar = async (id, conversation) => {
+    sessoes.receber({ type: "notify", messages: [mensagem(id, { conversation })] });
+    await aguardar();
+    assert.equal(ia.status().estado, "pronto");
+  };
+  await enviar("a", "Quanto custa um X Bacon?");
+  valor.confianca = "baixa";
+  await enviar("b", "Quero um X Bacon");
+  assert.deepEqual(resultados.map(r => r.interpretacao.acao), ["em_andamento", "em_andamento"]);
+  assert.equal(db.prepare("SELECT count(*) FROM tickets").pluck().get(), 0);
+  valor.confianca = "alta";
+  await enviar("c", "Manda um X Bacon pra entregar, dinheiro com troco para 100");
+  assert.equal(db.prepare("SELECT count(*) FROM pedidos").pluck().get(), 1);
+  assert.equal(db.prepare("SELECT count(*) FROM tickets").pluck().get(), 1);
 });

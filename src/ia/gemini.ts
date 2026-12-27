@@ -1,4 +1,11 @@
 import { setTimeout as esperar } from "node:timers/promises";
+import { modeloPadraoGemini, normalizarModeloGemini } from "../config.js";
+
+export class ErroGemini extends Error {
+  constructor(readonly status: number, mensagem: string) {
+    super(mensagem);
+  }
+}
 
 export interface Opcoes {
   enviar?: typeof fetch;
@@ -12,9 +19,74 @@ function extrair(valor: unknown): unknown {
       !Array.isArray(valor.candidates) || valor.candidates.length !== 1) throw erro;
   const candidato = valor.candidates[0];
   const partes = candidato?.content?.parts;
-  if (candidato?.finishReason !== "STOP" || !Array.isArray(partes) ||
-      partes.length !== 1 || typeof partes[0]?.text !== "string" || partes[0].thought) throw erro;
-  return JSON.parse(partes[0].text);
+  if (candidato?.finishReason !== "STOP" || !Array.isArray(partes)) throw erro;
+  const texto = partes.filter(p => p?.thought !== true && typeof p?.text === "string")
+    .map(p => p.text).join("").trim();
+  const json = texto.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? texto;
+  try { return JSON.parse(json); }
+  catch { throw new Error("JSON inválido na resposta do Gemini."); }
+}
+
+function destinoGemini(entrada: string) {
+  const modelo = normalizarModeloGemini(entrada.trim() || modeloPadraoGemini);
+  if (!modelo) throw new ErroGemini(400, "Informe um modelo Flash ou Flash-Lite válido.");
+  return { modelo, url: "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modelo) };
+}
+
+export async function testarConexao(chave: string, entrada: string, signal: AbortSignal, opcoes: Opcoes): Promise<string> {
+  const enviar = opcoes.enviar ?? fetch;
+  const { modelo, url } = destinoGemini(entrada);
+  try {
+    const resposta = await enviar(url + ":generateContent", {
+      method: "POST", redirect: "error", signal,
+      headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
+      body: JSON.stringify({ contents: [{ parts: [{ text: "ok" }] }], generationConfig: { maxOutputTokens: 1 } })
+    });
+    if (!resposta.ok) {
+      const status = resposta.status;
+      void resposta.body?.cancel().catch(() => {});
+      switch (status) {
+        case 400:
+        case 401:
+          throw new ErroGemini(status, "Chave inválida ou solicitação recusada pelo Gemini (HTTP " + status + "). Confira a chave e o modelo.");
+        case 403:
+          throw new ErroGemini(status, "Chave sem permissão para acessar o Gemini (HTTP 403). Confira as restrições da chave.");
+        case 404:
+          throw new ErroGemini(status, "Modelo " + modelo + " não encontrado ou indisponível no Gemini (HTTP 404). Selecione um modelo Flash disponível na sua conta do AI Studio.");
+        case 429:
+          throw new ErroGemini(status, "Cota ou limite de requisições do Gemini excedido (HTTP 429). Tente mais tarde.");
+        case 408:
+        case 504:
+          throw new ErroGemini(504, "Tempo esgotado no Gemini (HTTP " + status + ").");
+        default:
+          throw new ErroGemini(503, "Gemini indisponível (HTTP " + status + "). Tente novamente mais tarde.");
+      }
+    }
+    const dados: unknown = await resposta.json();
+    if (!dados || typeof dados !== "object" || !("candidates" in dados) || !Array.isArray(dados.candidates) ||
+        !dados.candidates.some(c => c?.finishReason === "MAX_TOKENS" ||
+          (c?.finishReason === "STOP" && Array.isArray(c.content?.parts) &&
+            c.content.parts.some((p: { text?: unknown }) => typeof p?.text === "string")))) {
+      throw new ErroGemini(502, "Resposta inesperada do Gemini.");
+    }
+    return modelo;
+  } catch (erro) {
+    if (erro instanceof ErroGemini) throw erro;
+    if (signal.aborted || (erro instanceof Error && ["TimeoutError", "AbortError"].includes(erro.name))) {
+      throw new ErroGemini(504, "Tempo esgotado ao conectar ao Gemini. Tente novamente.");
+    }
+    if (erro instanceof SyntaxError) throw new ErroGemini(502, "Resposta inesperada do Gemini.");
+    throw new ErroGemini(503, "Falha de rede ao conectar ao Gemini. Verifique a internet.");
+  }
+}
+
+async function falhaHttp(resposta: Response, chave: string): Promise<ErroGemini> {
+  const dados: unknown = await resposta.json().catch(() => null);
+  const erro = dados && typeof dados === "object" && "error" in dados ? dados.error : null;
+  const mensagem = erro && typeof erro === "object" && "message" in erro ? erro.message : null;
+  const detalhe = typeof mensagem === "string" ? mensagem.replaceAll(chave, "[omitida]")
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, 320) : "";
+  return new ErroGemini(resposta.status, detalhe || "Falha na geração de conteúdo.");
 }
 
 function atraso(valor: string | null): number {
@@ -24,7 +96,7 @@ function atraso(valor: string | null): number {
 
 export async function consultar(modelo: string, chave: string, body: string, signal: AbortSignal,
     informar: (ms: number) => void, opcoes: Opcoes = {}): Promise<unknown> {
-  const url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modelo) + ":generateContent";
+  const url = destinoGemini(modelo).url + ":generateContent";
   const enviar = opcoes.enviar ?? fetch;
   const aguardar = opcoes.aguardar ?? ((ms, signal) => esperar(ms, undefined, { signal }));
   const maxTentativas = opcoes.maxTentativas ?? 3;
@@ -39,7 +111,7 @@ export async function consultar(modelo: string, chave: string, body: string, sig
         signal: AbortSignal.any([signal, AbortSignal.timeout(30000)])
       });
       if (resposta.ok) conteudo = await resposta.json();
-      else await resposta.body?.cancel();
+      else conteudo = await falhaHttp(resposta, chave);
     } catch (erro) {
       signal.throwIfAborted();
       if (erro instanceof SyntaxError) throw new Error("Resposta inválida.");
@@ -50,7 +122,8 @@ export async function consultar(modelo: string, chave: string, body: string, sig
     const ms = Math.max(1000 * 2 ** tentativa, atraso(resposta?.headers.get("retry-after") ?? null));
     if (tentativa >= maxTentativas || ms > 60000 ||
         (resposta && ![408, 429, 500, 502, 503, 504].includes(resposta.status))) {
-      throw new Error("Gemini indisponível.");
+      if (conteudo instanceof ErroGemini) throw conteudo;
+      throw new ErroGemini(503, "Falha de rede ao consultar o Gemini.");
     }
     informar(ms);
     await aguardar(ms, signal);
