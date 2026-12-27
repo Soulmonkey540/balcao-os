@@ -1,0 +1,104 @@
+import { sanitizar } from "../whatsapp/entrada.js";
+import type { Lote } from "../whatsapp/sessoes.js";
+import { contrato, pedido, type PedidoExtraido, type RetornoGemini, type UltimoPedido } from "./contrato.js";
+
+type Esquema =
+  | { type: "string"; enum?: readonly string[] }
+  | { type: "integer"; minimum: number }
+  | { type: "boolean" }
+  | { type: "array"; items: Esquema }
+  | { type: "object"; properties: Record<string, Esquema>; required: string[] };
+
+export function seguro(valor: string): boolean {
+  return sanitizar(valor) !== "[dados sensíveis removidos]" &&
+    !/[\p{Cc}\p{Cf}]|\b(?:cpf|cvv2?|cvc2?|senha|validade|código de segurança)\b/iu.test(valor);
+}
+
+function atende(regra: Esquema, valor: unknown): boolean {
+  switch (regra.type) {
+    case "string": return typeof valor === "string" && seguro(valor) &&
+      (!regra.enum || regra.enum.includes(valor));
+    case "integer": return typeof valor === "number" && Number.isSafeInteger(valor) &&
+      valor >= regra.minimum && valor < 10 ** 10;
+    case "boolean": return typeof valor === "boolean";
+    case "array": return Array.isArray(valor) && valor.every(v => atende(regra.items, v));
+    case "object": return !!valor && typeof valor === "object" && !Array.isArray(valor) &&
+      Object.keys(valor).length === regra.required.length && regra.required.every(k =>
+        Object.hasOwn(valor, k) && atende(regra.properties[k]!, (valor as Record<string, unknown>)[k]));
+  }
+}
+
+export function lerPedido(valor: unknown): PedidoExtraido {
+  if (!atende(pedido, valor)) throw new Error("Pedido inválido.");
+  const dados = valor as PedidoExtraido;
+  if (/\p{Nd}/u.test(dados.pagamento) || dados.itens.some(i => !i.nome.trim())) {
+    throw new Error("Confira os itens e a forma de pagamento.");
+  }
+  return dados;
+}
+
+const normal = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim().replace(/\s+/g, " ");
+
+function linhas(p: PedidoExtraido): string[] {
+  const itens = new Map<string, number>();
+  for (const i of p.itens) {
+    const chave = normal(i.nome) + "|" + normal(i.observacao);
+    itens.set(chave, (itens.get(chave) ?? 0) + i.quantidade);
+  }
+  return [
+    ...Array.from(itens, ([nome, total]) => total + "|" + nome),
+    ...(["nome_cliente", "endereco", "pagamento", "observacoes", "horario"] as const)
+      .map(k => k + "|" + normal(p[k]))
+  ];
+}
+
+function mudou(antes: PedidoExtraido, depois: PedidoExtraido, diferencas: string[]): boolean {
+  const a = linhas(antes), b = linhas(depois);
+  const mudancas = [...a.filter(l => !b.includes(l)), ...b.filter(l => !a.includes(l))];
+  const termos = new Set(mudancas.flatMap(l => l.match(/[a-z]{3,}/g) ?? []));
+  return diferencas.every(d => normal(d).match(/[a-z]{3,}/g)?.some(t => termos.has(t)));
+}
+
+function evidencia(lote: Lote, sinal: RegExp): boolean {
+  return lote.mensagens.some(m => {
+    if (!m.nova) return false;
+    if (m.tipo === "audio") return true;
+    const frase = normal(m.conteudo);
+    return !/\?|\b(nao|talvez|nem|nunca|se|poderia)\b/.test(frase) && sinal.test(frase);
+  });
+}
+
+export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido): RetornoGemini {
+  if (!atende(contrato, valor)) throw new Error("Formato inválido.");
+  const resposta = valor as RetornoGemini;
+  const { acao, alteracao, resumo_curto } = resposta;
+  const atual = lerPedido(resposta.pedido);
+  const { houve_troca, aviso_operador, diferencas } = alteracao;
+  const erro = new Error("Confira a interpretação.");
+  if (!resumo_curto.trim() || resposta.confianca === "baixa") throw erro;
+  if (acao === "alteracao_pos_pedido" || acao === "cancelamento_pos_pedido") {
+    if (!ultimo || ultimo.estado === "cancelado" || !aviso_operador.trim() ||
+        !diferencas.length || diferencas.some(d => !d.trim())) throw erro;
+    if (acao === "alteracao_pos_pedido") {
+      if (!houve_troca || !atual.itens.length || !mudou(ultimo.atual, atual, diferencas) ||
+          !evidencia(lote, /\b(troc\w*|substitu\w*|alter\w*|mud\w*|retir\w*|tir\w*|remov\w*|inclu\w*|adicion\w*|acrescent\w*|mais|sem|em vez)\b/)) throw erro;
+    } else if (houve_troca || (atual.itens.length &&
+        linhas(atual).sort().join("\n") !== linhas(ultimo.atual).sort().join("\n")) || !diferencas.some(d =>
+      /\bcancel\w*.*\b(integral|total|todo|tudo|inteiro)\b/.test(normal(d))) ||
+      !evidencia(lote, /\b(cancel\w*|desist\w*)\s+((d?o|meu|o meu) )?(pedido|tudo|inteiro|total|integral)\b/)) throw erro;
+  } else {
+    if (houve_troca || aviso_operador !== "" || diferencas.length) throw erro;
+    const novas = lote.mensagens.filter(m => m.nova);
+    if (acao === "pedido_confirmado" && ultimo && ultimo.estado !== "cancelado" &&
+        novas.length && novas.every(m => m.tipo === "texto" &&
+          /^(pedido )?(confirmad[oa]|fechad[oa]|confirmo|fechou|combinado)[.!]*$/.test(normal(m.conteudo))) &&
+        linhas(atual).sort().join("\n") === linhas(ultimo.atual).sort().join("\n")) {
+      return { ...resposta, acao: "ignorar" };
+    }
+    if (acao === "pedido_confirmado" && (!atual.itens.length ||
+        lote.mensagens.some(m => m.nova && /\b(cancel\w*|desist\w*|trocar|troca)\b/.test(normal(m.conteudo))) ||
+        (ultimo && !evidencia(lote, /\b(novo|outro|mais um|de novo|repetir|novamente|segunda compra)\b/)) ||
+        !evidencia(lote, /\b(confirmo|confirmad[oa]|fechad[oa]|fechou|combinado|pode (fechar|confirmar|mandar|enviar|preparar|fazer)|pedido aceito)\b/))) throw erro;
+  }
+  return resposta;
+}

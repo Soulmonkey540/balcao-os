@@ -1,0 +1,4 @@
+BEGIN IMMEDIATE;
+ALTER TABLE configuracao ADD COLUMN corte INTEGER NOT NULL DEFAULT 1 CHECK (corte IN (0,1));
+PRAGMA user_version = 2;
+COMMIT;

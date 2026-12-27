@@ -1,0 +1,175 @@
+import type Database from "better-sqlite3";
+import { entradas, type Audio, type Entrada } from "./entrada.js";
+
+interface Sessao {
+  id: number;
+  ultima_atividade_em: number;
+  ultimo_id_processado: number;
+}
+interface Mensagem {
+  id: number;
+  enviada_em: number;
+  remetente: Entrada["remetente"];
+  tipo: Entrada["tipo"];
+  conteudo: string;
+}
+export interface Lote {
+  sessao: number;
+  ultimoId: number;
+  cursor: number;
+  mensagens: (Mensagem & { nova: boolean })[];
+}
+
+export class Sessoes {
+  private corte = Math.floor(Date.now() / 1000);
+  private entregues = new Map<number, number>();
+  private tempos = new Map<number, { expirar: NodeJS.Timeout; silencio?: NodeJS.Timeout }>();
+  private pausa: boolean;
+  private audios = new Map<number, Map<number, Audio>>();
+
+  constructor(private db: Database.Database, private entregar: (lote: Lote) => void,
+              private falha: () => void,
+              private invalidar?: (id: number) => void) {
+    this.pausa = Boolean(db.prepare("SELECT leitura_pausada FROM configuracao").pluck().get());
+    this.reagendar();
+  }
+
+  get pausada() { return this.pausa; }
+
+  pausar(valor: boolean): void {
+    if (valor === this.pausa) return;
+    this.db.prepare("UPDATE configuracao SET leitura_pausada = ? WHERE id = 1").run(Number(valor));
+    this.pausa = valor;
+    // Descartar o segundo parcial da retomada para não importar mensagens da pausa.
+    if (!valor) this.corte = Math.floor(Date.now() / 1000) + 1;
+    this.reagendar(Boolean(this.invalidar));
+  }
+
+  private configurar() {
+    return this.db.prepare<[], { debounce: number; limite: number; timeout: number }>(
+      "SELECT debounce_s * 1000 debounce, contexto_limite limite, timeout_h * 3600000 timeout FROM configuracao"
+    ).get()!;
+  }
+
+  private expirar(agora: number, timeout: number) {
+    return this.db.prepare<[number, number], { id: number }>(`
+      UPDATE sessoes SET encerrada_em = ? WHERE encerrada_em IS NULL
+      AND ultima_atividade_em <= ? RETURNING id`).all(agora, agora - timeout);
+  }
+
+  receber(evento: unknown): void {
+    if (this.pausa) return;
+    for (const entrada of entradas(evento, this.corte)) {
+      const agora = Date.now();
+      const { timeout } = this.configurar();
+      const resultado = this.db.transaction(() => {
+        if (this.db.prepare("SELECT 1 FROM mensagens WHERE chave_externa = ?").get(entrada.chave)) return;
+        const vencidas = this.expirar(agora, timeout);
+        const sessao = this.db.prepare<[string, number, number], Sessao>(`
+          INSERT INTO sessoes(conversa, iniciada_em, ultima_atividade_em) VALUES (?, ?, ?)
+          ON CONFLICT(conversa) WHERE encerrada_em IS NULL DO UPDATE SET
+          ultima_atividade_em = max(ultima_atividade_em, excluded.ultima_atividade_em)
+          RETURNING id, ultima_atividade_em, ultimo_id_processado`).get(entrada.conversa, agora, agora)!;
+        const gravada = this.db.prepare(`INSERT INTO mensagens
+          (sessao_id, chave_externa, remetente, tipo, conteudo, enviada_em, recebida_em)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sessao.id, entrada.chave, entrada.remetente,
+            entrada.tipo, entrada.conteudo, entrada.enviada, agora);
+        return { vencidas, sessao, mensagem: Number(gravada.lastInsertRowid) };
+      }).immediate();
+      if (!resultado) continue;
+      this.esquecer(resultado.vencidas);
+      const id = resultado.sessao.id;
+      this.invalidar?.(id);
+      if (entrada.audio) {
+        const mapa = this.audios.get(id) ?? new Map<number, Audio>();
+        mapa.set(resultado.mensagem, entrada.audio);
+        if (mapa.size > 12) mapa.delete(mapa.keys().next().value!);
+        this.audios.set(id, mapa);
+      }
+      this.agendar(resultado.sessao);
+    }
+  }
+
+  midias(id: number): ReadonlyMap<number, Audio> {
+    return this.audios.get(id) ?? new Map();
+  }
+
+  reagendar(reanalisar = false): void {
+    for (const id of this.tempos.keys()) {
+      this.cancelar(id);
+      if (reanalisar) {
+        this.invalidar?.(id);
+        this.entregues.delete(id);
+      }
+    }
+    this.esquecer(this.expirar(Date.now(), this.configurar().timeout));
+    const abertas = this.db.prepare<[], Sessao>(
+      "SELECT id, ultima_atividade_em, ultimo_id_processado FROM sessoes WHERE encerrada_em IS NULL"
+    ).all();
+    for (const sessao of abertas) this.agendar(sessao);
+  }
+
+  private depois(prazo: number, executar: () => void) {
+    return setTimeout(() => {
+      try { executar(); } catch { this.falha(); }
+    }, Math.max(0, prazo - Date.now()));
+  }
+
+  private agendar(sessao: Sessao): void {
+    const { id, ultima_atividade_em: atividade } = sessao;
+    this.cancelar(id);
+    const { debounce, timeout } = this.configurar();
+    const expirar = this.depois(atividade + timeout, () => {
+      this.esquecer(this.expirar(Date.now(), this.configurar().timeout));
+      if (this.tempos.has(id)) this.agendar(sessao);
+    });
+    const silencio = this.pausa ? undefined : this.depois(atividade + debounce, () => this.ler(id));
+    this.tempos.set(id, { expirar, silencio });
+  }
+
+  private ler(id: number): void {
+    if (this.pausa) return;
+    const { limite, timeout, debounce } = this.configurar();
+    const agora = Date.now();
+    this.esquecer(this.expirar(agora, timeout));
+    const sessao = this.db.prepare<[number], Sessao>(
+      "SELECT id, ultima_atividade_em, ultimo_id_processado FROM sessoes WHERE id = ? AND encerrada_em IS NULL"
+    ).get(id);
+    if (!sessao) return;
+    if (agora < sessao.ultima_atividade_em + debounce) return this.agendar(sessao);
+    const janela = this.db.prepare<[number, number], Mensagem>(`
+      SELECT id, remetente, tipo, conteudo, enviada_em FROM mensagens
+      WHERE sessao_id = ? ORDER BY id DESC LIMIT ?`).all(id, limite);
+    const ultimoId = janela[0]?.id;
+    if (!ultimoId || ultimoId <= sessao.ultimo_id_processado || this.entregues.get(id) === ultimoId) return;
+    const mensagens = janela.sort((a, b) => a.enviada_em - b.enviada_em || a.id - b.id)
+      .map(m => ({ ...m, nova: m.id > sessao.ultimo_id_processado }));
+    this.entregar({ sessao: id, ultimoId, cursor: sessao.ultimo_id_processado, mensagens });
+    this.entregues.set(id, ultimoId);
+  }
+
+  private esquecer(vencidas: { id: number }[]): void {
+    for (const { id } of vencidas) {
+      this.cancelar(id);
+      this.invalidar?.(id);
+      this.audios.delete(id);
+      this.entregues.delete(id);
+    }
+  }
+
+  private cancelar(id: number): void {
+    const tempos = this.tempos.get(id);
+    clearTimeout(tempos?.expirar);
+    clearTimeout(tempos?.silencio);
+    this.tempos.delete(id);
+  }
+
+  encerrar(): void {
+    for (const id of this.tempos.keys()) {
+      this.cancelar(id);
+      this.invalidar?.(id);
+    }
+    this.audios.clear();
+  }
+}
+

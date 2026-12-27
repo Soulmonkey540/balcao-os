@@ -1,0 +1,23 @@
+# Dados privados da loja (banco, sessões Baileys, backups e logs)
+data/
+/data/
+
+# Runtime local Windows x64 e dependências
+node-win-x64/
+node_modules/
+
+# Saída de compilação e pacotes de release
+dist/
+pacotes/
+release/
+releases/
+*.zip
+
+# Variáveis de ambiente e arquivos de banco/log avulsos
+.env
+.env.*
+*.db
+*.db-wal
+*.db-shm
+*.bak
+*.log

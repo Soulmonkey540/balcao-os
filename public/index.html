@@ -1,0 +1,676 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BalcãoOS · Operação de Balcão</title>
+  <link rel="stylesheet" href="/estilos.css">
+  <script type="module" src="/js/api.js"></script>
+  <script type="module" src="/js/impressao.js"></script>
+  <script type="module" src="/js/vendas.js"></script>
+  <script type="module" src="/js/pedidos.js"></script>
+  <script type="module" src="/js/painel.js"></script>
+  <script type="module" src="/js/configuracoes.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+
+    <header class="topbar" id="mainTopbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <h1>Balcão</h1>
+          <span class="brand-tag">OS</span>
+          <span class="store-sep" aria-hidden="true">|</span>
+          <span class="store-title" id="topStoreName">BalcãoOS</span>
+        </div>
+
+        <nav class="nav-tabs" aria-label="Navegação principal">
+          <button type="button" class="nav-tab active" data-tab="pedidos">Pedidos</button>
+          <button type="button" class="nav-tab" data-tab="caixa">Caixa</button>
+          <button type="button" class="nav-tab" data-tab="vendas">Vendas Hoje</button>
+          <button type="button" class="nav-tab" data-tab="config">Configurações</button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" class="btn btn-xs" id="pausa" disabled>Pausar Leitura</button>
+        <a class="btn btn-xs" href="/apps/catalogo">Estoque ↗</a>
+      </div>
+    </header>
+
+    <aside id="faixa" class="alert-banner" role="alert" hidden>
+      <div class="alert-banner-head">
+        <span class="alert-badge">ALERTA</span>
+        <strong>ATENÇÃO: TROCA / ALTERAÇÃO DE PEDIDO</strong>
+      </div>
+      <ul id="alertas" class="alert-list"></ul>
+    </aside>
+
+    <main class="workspace">
+
+      <!-- TELA 1: PEDIDOS (EXPEDIÇÃO + INSPETOR DE TICKET) -->
+      <section class="screen" id="screen-pedidos" aria-label="Pedidos recentes">
+        <div class="pane orders-left">
+          <div class="toolbar">
+            <div class="toolbar-group">
+              <input type="search" class="input search-orders" id="ordersSearch" placeholder="Buscar #, cliente ou resumo…" autocomplete="off" aria-label="Buscar pedidos">
+              <button type="button" class="filter-btn active" data-order-filter="all">Todos</button>
+              <button type="button" class="filter-btn" data-order-filter="neutral">Em andamento</button>
+              <button type="button" class="filter-btn" data-order-filter="ok">Impressos</button>
+              <button type="button" class="filter-btn" data-order-filter="danger">Trocas</button>
+            </div>
+            <span class="mono text-muted text-sm" id="ordersCount">0 registros</span>
+          </div>
+
+          <p id="aviso-pedidos" class="inline-notice" role="status"></p>
+
+          <div class="table-wrap">
+            <table class="data-table" aria-label="Lista de pedidos">
+              <colgroup>
+                <col class="col-ord-id">
+                <col class="col-ord-hora">
+                <col class="col-ord-cli">
+                <col>
+                <col class="col-ord-pgto">
+                <col class="col-ord-status">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Hora</th>
+                  <th>Cliente</th>
+                  <th>Resumo</th>
+                  <th>Pgto</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="pedidos"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <aside class="pane pane-bg orders-right" aria-label="Inspetor de ticket">
+          <div class="pane-head">
+            <span id="inspectorTitle">Ticket</span>
+            <span class="bobina-pill" id="inspectorBobina">58mm</span>
+          </div>
+
+          <div class="inspector-body">
+            <div class="row-between" id="ticketModeWrap" hidden>
+              <span class="text-danger text-sm">Alteração pós-pedido</span>
+              <div class="seg-group" role="group" aria-label="Versão do ticket">
+                <button type="button" class="seg-btn" id="btnModeOriginal" data-tmode="original">Cupom Original</button>
+                <button type="button" class="seg-btn active" id="btnModeTroca" data-tmode="troca">Ticket de Troca</button>
+              </div>
+            </div>
+
+            <div class="row-wrap" id="inspectorActions">
+              <div class="row-wrap" id="comandos"></div>
+              <button type="button" class="btn btn-xs" id="btnSendToCaixa" hidden>Lançar no Caixa</button>
+              <span class="mono text-ok text-sm" id="inspectorVendaTag" hidden></span>
+            </div>
+
+            <p id="estado-ticket" class="inline-notice" role="status"></p>
+            <p id="aviso-ticket" class="inline-notice" role="status"></p>
+
+            <pre class="ticket-paper" id="previa" aria-label="Prévia do ticket"></pre>
+
+            <div class="tickets-recent-box">
+              <label for="tickets" class="text-xs text-muted">Últimos 30 tickets (pedidos, vendas e testes)</label>
+              <select id="tickets" class="select mono"></select>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- TELA 2: CAIXA (VENDA MANUAL / IMPORTAÇÃO DE PEDIDO) -->
+      <section class="screen" id="screen-caixa" aria-label="Caixa e lista de preços" hidden>
+        <div class="pane caixa-left">
+          <div class="toolbar">
+            <div class="toolbar-group flex-1">
+              <input type="search" class="input search-caixa" id="busca" placeholder="Pesquisar produto por nome ou código…" autocomplete="off" aria-label="Buscar produto">
+            </div>
+            <span class="text-muted text-sm">Clique no item para adicionar à comanda</span>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table" aria-label="Produtos ativos">
+              <colgroup>
+                <col class="col-cat-cod">
+                <col>
+                <col class="col-cat-preco">
+                <col class="col-cat-est">
+                <col class="col-cat-acao">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Cód.</th>
+                  <th>Produto</th>
+                  <th>Preço</th>
+                  <th>Estoque</th>
+                  <th>Ação</th>
+                </tr>
+              </thead>
+              <tbody id="precos"></tbody>
+            </table>
+          </div>
+
+          <form class="avulso-bar" id="avulso">
+            <span class="avulso-label">+ Item Avulso:</span>
+            <input type="text" class="input flex-1" id="descricao" placeholder="Descrição (ex: Taxa entrega)" autocomplete="off" aria-label="Nome do item avulso" required>
+            <input type="text" class="input mono avulso-price" id="preco" inputmode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" placeholder="0,00" autocomplete="off" aria-label="Preço unitário em reais" required>
+            <button type="submit" class="btn btn-xs">Adicionar</button>
+          </form>
+        </div>
+
+        <aside class="pane pane-bg caixa-right" aria-label="Comanda atual">
+          <div class="pane-head">
+            <span>Comanda Atual</span>
+            <button type="button" class="btn btn-xs" id="btnClearComanda">Limpar</button>
+          </div>
+
+          <div class="comanda-vinculo" id="vinculoWrap" hidden>
+            <span id="vinculo" class="flex-1"></span>
+            <button type="button" class="btn btn-xs" id="descartar">Descartar importação</button>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table" aria-label="Itens da comanda">
+              <colgroup>
+                <col>
+                <col class="col-cmd-qtd">
+                <col class="col-cmd-sub">
+                <col class="col-cmd-del">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Qtd</th>
+                  <th>Subtotal</th>
+                  <th aria-label="Remover"></th>
+                </tr>
+              </thead>
+              <tbody id="itens"></tbody>
+            </table>
+          </div>
+
+          <form class="comanda-footer" id="venda">
+            <p id="resultado" class="inline-notice" role="status"></p>
+
+            <div class="form-row">
+              <input type="text" class="input caixa-payment" id="pagamento" list="formas" placeholder="Pagamento" autocomplete="off" aria-label="Forma de pagamento" required>
+              <datalist id="formas">
+                <option value="Pix"></option>
+                <option value="Dinheiro"></option>
+                <option value="Débito"></option>
+                <option value="Crédito"></option>
+              </datalist>
+              <input type="text" class="input flex-1" id="observacao" placeholder="Observação da venda (opcional)" autocomplete="off" aria-label="Observação da venda">
+            </div>
+
+            <div class="form-row form-row-between">
+              <label class="check-label">
+                <input type="checkbox" id="chkBaixaEstoque"> Dar baixa no estoque
+              </label>
+              <label class="check-label">
+                <input type="checkbox" id="imprimir"> Imprimir comprovante
+              </label>
+            </div>
+
+            <span class="text-muted text-xs">Não informe CPF ou dados de cartão.</span>
+
+            <div class="form-row form-row-total">
+              <span class="text-total-label">Total: <strong class="mono text-total-value" id="total">R$ 0,00</strong></span>
+              <button type="submit" class="btn btn-primary" id="confirmar" disabled>Registrar Venda</button>
+            </div>
+          </form>
+        </aside>
+      </section>
+
+      <!-- TELA 3: VENDAS HOJE (KPIs + HISTÓRICO) -->
+      <section class="screen screen-col" id="screen-vendas" aria-label="Vendas do dia" hidden>
+        <div class="kpi-strip">
+          <div class="kpi-cell">
+            <div class="kpi-label">Total do Dia</div>
+            <div class="kpi-value" id="kpiTotal">R$ 0,00</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">Vendas</div>
+            <div class="kpi-value" id="kpiCount">0</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">Pix</div>
+            <div class="kpi-value" id="kpiPix">R$ 0,00</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">Dinheiro</div>
+            <div class="kpi-value" id="kpiDinheiro">R$ 0,00</div>
+          </div>
+          <div class="kpi-cell">
+            <div class="kpi-label">Cartão</div>
+            <div class="kpi-value" id="kpiCartao">R$ 0,00</div>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <label for="dia" class="text-muted text-sm">Data</label>
+            <input type="date" class="input mono vendas-date" id="dia">
+            <button type="button" class="btn btn-xs" id="hoje">Hoje</button>
+            <span class="text-muted text-sm" id="resumo" role="status"></span>
+          </div>
+          <span class="mono text-ok text-sm" id="vendasNotice" role="status"></span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table" aria-label="Histórico de vendas">
+            <colgroup>
+              <col class="col-vnd-hora">
+              <col class="col-vnd-orig">
+              <col>
+              <col class="col-vnd-pgto">
+              <col class="col-vnd-total">
+              <col class="col-vnd-acao">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Hora</th>
+                <th>Origem</th>
+                <th>Itens</th>
+                <th>Pagamento</th>
+                <th>Total</th>
+                <th>Ação</th>
+              </tr>
+            </thead>
+            <tbody id="vendasTbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- TELA 4: CONFIGURAÇÕES -->
+      <section class="screen" id="screen-config" aria-label="Configurações" hidden>
+        <aside class="cfg-sidebar" aria-label="Categorias de configuração">
+          <button type="button" class="cfg-nav-btn active" data-cfg-cat="geral">Geral &amp; Aparência</button>
+          <button type="button" class="cfg-nav-btn" data-cfg-cat="ia">IA (Gemini)</button>
+          <button type="button" class="cfg-nav-btn" data-cfg-cat="impressora">Impressora</button>
+          <button type="button" class="cfg-nav-btn" data-cfg-cat="operacao">Operação</button>
+          <button type="button" class="cfg-nav-btn" data-cfg-cat="atualizacao">Atualização</button>
+        </aside>
+
+        <div class="cfg-content">
+          <form id="configuracao" class="cfg-panel">
+            <fieldset class="cfg-fieldset" id="cfgFieldset" disabled>
+
+              <!-- Geral & Aparência -->
+              <div class="cfg-section" data-cfg-section="geral">
+                <div class="cfg-title">Geral &amp; Aparência</div>
+                <div class="field">
+                  <label for="nome">Nome da Loja</label>
+                  <input type="text" class="input" id="nome" name="nome_loja" autocomplete="off">
+                </div>
+                <div class="field">
+                  <label for="cfgTheme">Tema da Interface</label>
+                  <select class="select cfg-max-md" id="cfgTheme">
+                    <option value="auto">Automático (Windows)</option>
+                    <option value="light">Claro (Papel &amp; Pinho)</option>
+                    <option value="dark">Escuro (Papel &amp; Pinho)</option>
+                  </select>
+                  <span class="text-muted text-sm">A preferência de tema é salva neste navegador.</span>
+                </div>
+              </div>
+
+              <!-- IA (Gemini) -->
+              <div class="cfg-section" data-cfg-section="ia" hidden>
+                <div class="cfg-title">IA — Google AI Studio (Gemini)</div>
+                <div class="field">
+                  <label for="cfgGeminiChave">Chave API Gemini (da loja)</label>
+                  <input type="password" class="input mono" id="cfgGeminiChave" name="gemini_chave" autocomplete="new-password" placeholder="Cole a chave da API do Google AI Studio">
+                  <span class="text-muted text-sm" id="chave-atual"></span>
+                </div>
+                <div class="field-grid-2">
+                  <div class="field">
+                    <label for="cfgGeminiModelo">Modelo Flash ou Flash-Lite</label>
+                    <input type="text" class="input mono" id="cfgGeminiModelo" name="gemini_modelo" list="modelos-gemini" spellcheck="false" autocomplete="off" placeholder="Vazio desativa a análise">
+                    <datalist id="modelos-gemini">
+                      <option value="gemini-2.5-flash-lite"></option>
+                      <option value="gemini-2.5-flash"></option>
+                    </datalist>
+                    <span class="text-muted text-xs">Deixe vazio para desativar a análise.</span>
+                  </div>
+                  <div class="field">
+                    <label for="btnCfgTestGemini">Validação</label>
+                    <div class="row-inline">
+                      <button type="button" class="btn btn-xs" id="btnCfgTestGemini">Testar Chave</button>
+                      <a class="btn btn-xs" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio ↗</a>
+                    </div>
+                  </div>
+                </div>
+                <p id="cfgGeminiTestStatus" class="inline-notice" role="status"></p>
+                <div class="field">
+                  <label for="cfgCardapio">Cardápio e regras da loja</label>
+                  <textarea class="textarea" id="cfgCardapio" name="cardapio_regras" rows="5"></textarea>
+                </div>
+                <label class="check-label">
+                  <input type="checkbox" name="incluir_catalogo"> Incluir nomes dos produtos ativos no contexto
+                </label>
+                <div class="privacy-box">
+                  <strong>Privacidade:</strong> Com chave e modelo configurados, o Gemini recebe textos e áudios da conversa. O áudio pode conter dados falados. O sistema proíbe extrair, registrar ou imprimir CPF e dados de cartão.
+                </div>
+              </div>
+
+              <!-- Impressora -->
+              <div class="cfg-section" data-cfg-section="impressora" hidden>
+                <div class="cfg-title">Impressora Térmica (ESC/POS RAW)</div>
+                <div class="field-grid-2">
+                  <div class="field">
+                    <label for="cfgTransporte">Transporte</label>
+                    <select class="select" id="cfgTransporte" name="transporte">
+                      <option value="simulador">Simulador</option>
+                      <option value="usb">USB compartilhada no Windows</option>
+                      <option value="tcp">TCP/IP · porta 9100</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="cfgLargura">Bobina</label>
+                    <select class="select mono" id="cfgLargura" name="largura_mm">
+                      <option value="58">58 mm · 32 colunas</option>
+                      <option value="80">80 mm · 48 colunas</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="cfgDestino">Destino (Compartilhamento Windows ou IPv4 local)</label>
+                  <input type="text" class="input mono" id="cfgDestino" name="destino" autocomplete="off">
+                </div>
+                <div class="field-grid-2 field-grid-center">
+                  <div class="field">
+                    <label for="cfgCodificacao">Codificação</label>
+                    <select class="select mono" id="cfgCodificacao" name="codificacao">
+                      <option value="CP860">CP860</option>
+                      <option value="CP850">CP850</option>
+                      <option value="ASCII">ASCII</option>
+                    </select>
+                  </div>
+                  <label class="check-label">
+                    <input type="checkbox" name="corte"> Corte parcial após o avanço
+                  </label>
+                </div>
+                <div class="field-grid-2">
+                  <div class="field">
+                    <label for="cfgCabecalho">Cabeçalho do Ticket</label>
+                    <textarea class="textarea" id="cfgCabecalho" name="cabecalho" rows="3"></textarea>
+                  </div>
+                  <div class="field">
+                    <label for="cfgRodape">Rodapé do Ticket</label>
+                    <textarea class="textarea" id="cfgRodape" name="rodape" rows="3"></textarea>
+                  </div>
+                </div>
+                <span class="text-muted text-xs">Não informe CPF ou dados de cartão.</span>
+              </div>
+
+              <!-- Operação -->
+              <div class="cfg-section" data-cfg-section="operacao" hidden>
+                <div class="cfg-title">Operação do Balcão</div>
+                <div class="field-grid-2 field-grid-center">
+                  <div class="field">
+                    <label for="cfgModoImpressao">Impressão de pedidos</label>
+                    <select class="select" id="cfgModoImpressao" name="modo_impressao">
+                      <option value="aprovacao">Mediante aprovação em 1 clique</option>
+                      <option value="automatico">Automática ao confirmar</option>
+                    </select>
+                  </div>
+                  <label class="check-label">
+                    <input type="checkbox" name="som_alerta"> Som ao receber alteração
+                  </label>
+                </div>
+                <div class="field-grid-3">
+                  <div class="field">
+                    <label for="cfgDebounce">Silêncio (s · 12–15)</label>
+                    <input type="number" class="input mono" id="cfgDebounce" name="debounce_s" min="12" max="15" step="1" required>
+                  </div>
+                  <div class="field">
+                    <label for="cfgContexto">Mensagens (10–12)</label>
+                    <input type="number" class="input mono" id="cfgContexto" name="contexto_limite" min="10" max="12" step="1" required>
+                  </div>
+                  <div class="field">
+                    <label for="cfgTimeout">Inatividade (h · 2–4)</label>
+                    <input type="number" class="input mono" id="cfgTimeout" name="timeout_h" min="2" max="4" step="1" required>
+                  </div>
+                </div>
+                <div class="privacy-box">
+                  Dados persistidos exclusivamente em <span class="mono">./data/balcao.db</span>. Atualizações do software não sobrescrevem configurações nem histórico.
+                </div>
+              </div>
+
+              <!-- Atualização -->
+              <div class="cfg-section" data-cfg-section="atualizacao" hidden>
+                <div class="cfg-title">Atualização do BalcãoOS</div>
+                <div class="upd-grid">
+                  <div class="upd-cell">
+                    <div class="kpi-label">Versão instalada</div>
+                    <div class="kpi-value" id="updAtual">—</div>
+                  </div>
+                  <div class="upd-cell">
+                    <div class="kpi-label">Última disponível</div>
+                    <div class="kpi-value" id="updDisponivel">—</div>
+                  </div>
+                </div>
+                <div class="text-muted text-sm mono" id="updMeta"></div>
+                <div class="row-wrap">
+                  <button type="button" class="btn btn-xs" id="btnCheckUpdate">Verificar Atualizações</button>
+                  <button type="button" class="btn btn-primary btn-xs" id="btnApplyUpdate" hidden>Atualizar Agora</button>
+                  <a class="btn btn-xs" id="updReleaseLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver Notas ↗</a>
+                </div>
+                <p id="updStatus" class="inline-notice" role="status"></p>
+                <div class="privacy-box">
+                  Um backup consistente do SQLite é criado antes de aplicar qualquer atualização. A pasta <span class="mono">./data/</span> é preservada integralmente.
+                </div>
+              </div>
+
+            </fieldset>
+
+            <div class="cfg-save-bar" id="cfgSaveBar">
+              <button type="submit" class="btn btn-primary" id="btnCfgSalvar">Salvar Configurações</button>
+              <p id="cfgStatus" class="inline-notice flex-1" role="status">Carregando configuração local…</p>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- TELA 5: CONEXÕES & QR -->
+      <section class="screen screen-col" id="screen-conexoes" aria-label="Conexões e diagnóstico" hidden>
+        <div class="toolbar">
+          <strong>Conexões, Pareamento QR &amp; Diagnóstico</strong>
+          <button type="button" class="btn btn-xs" id="btnCloseConexoes">← Voltar para Pedidos</button>
+        </div>
+
+        <div class="conn-grid">
+          <div class="conn-col">
+            <div class="conn-head">1. WhatsApp (Baileys — Modo Passivo)</div>
+            <div class="row-inline">
+              <span class="dot dot-warn" id="connWaDot"></span>
+              <strong id="whatsapp">Consultando…</strong>
+            </div>
+            <p class="text-muted text-base-sm">
+              Modo 100% passivo: lê conversas individuais para identificar pedidos e nunca envia mensagens para clientes.
+            </p>
+            <figure id="pareamento" hidden>
+              <div class="qr-box">
+                <img class="qr-img" alt="QR Code para conectar o WhatsApp" width="196" height="196">
+              </div>
+              <figcaption class="qr-caption">No WhatsApp, abra Aparelhos conectados e escolha Conectar um aparelho.</figcaption>
+            </figure>
+            <div class="row-wrap">
+              <button type="button" class="btn btn-xs" id="conectar" disabled>Conectar QR Code</button>
+              <button type="button" class="btn btn-xs" id="connPausa" disabled>Pausar Leitura</button>
+            </div>
+            <p id="aviso-leitura" class="inline-notice" role="status"></p>
+          </div>
+
+          <div class="conn-col">
+            <div class="conn-head">2. IA (Google AI Studio / Gemini)</div>
+            <div class="row-inline">
+              <span class="dot dot-warn" id="connGeminiDot"></span>
+              <strong id="gemini">Consultando…</strong>
+            </div>
+            <div class="mono text-muted text-sm" id="connGeminiInfo">Modelo: — | Debounce: —</div>
+            <div class="row-wrap">
+              <button type="button" class="btn btn-xs" id="btnConnTestGemini">Testar Chave Gemini</button>
+            </div>
+            <p id="aviso-gemini-conn" class="inline-notice" role="status"></p>
+          </div>
+
+          <div class="conn-col">
+            <div class="conn-head">3. Impressora Térmica</div>
+            <div class="row-inline">
+              <span class="dot dot-warn" id="connPrinterDot"></span>
+              <strong id="impressora">Consultando…</strong>
+            </div>
+            <div class="mono text-muted text-sm" id="connPrinterInfo">Transporte: —</div>
+            <div class="row-wrap">
+              <button type="button" class="btn btn-primary btn-xs" id="teste">Imprimir Cupom de Teste</button>
+            </div>
+            <p id="aviso-teste" class="inline-notice" role="status"></p>
+            <pre class="ticket-paper ticket-paper-compact" id="connTicketPreview" aria-label="Prévia do último cupom de teste"></pre>
+          </div>
+        </div>
+
+        <div class="log-box" id="connLogBox" aria-label="Log operacional"></div>
+      </section>
+
+      <!-- TELA 6: BOAS-VINDAS (PRIMEIRO ACESSO) -->
+      <section class="screen screen-col" id="screen-boas-vindas" aria-label="Configuração inicial" hidden>
+        <div class="onboarding-scroll">
+          <div class="onboarding-card">
+            <div class="onboarding-head">
+              <div class="brand">
+                <span class="brand-name">Balcão</span>
+                <span class="brand-tag">OS</span>
+                <span class="store-sep" aria-hidden="true">|</span>
+                <span class="text-base-sm">Bem-vindo · Configuração inicial</span>
+              </div>
+              <span class="mono text-muted text-sm">Offline-first · ./data/</span>
+            </div>
+
+            <div class="onboarding-step">
+              <div class="onboarding-step-head">
+                <span class="step-num">1</span>
+                <span class="onboarding-step-title">Nome da loja</span>
+              </div>
+              <div class="field">
+                <label for="bvNomeLoja">Identificação exibida no painel e nos cupons</label>
+                <input type="text" class="input cfg-max-lg" id="bvNomeLoja" autocomplete="off" placeholder="Ex: Lanchonete Central">
+              </div>
+            </div>
+
+            <div class="onboarding-step">
+              <div class="onboarding-step-head">
+                <span class="step-num">2</span>
+                <span class="onboarding-step-title">IA Gemini (opcional)</span>
+              </div>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="bvGeminiChave">Chave API Gemini</label>
+                  <input type="password" class="input mono" id="bvGeminiChave" autocomplete="new-password" placeholder="Cole a chave da API (opcional)">
+                </div>
+                <div class="field">
+                  <label for="bvGeminiModelo">Modelo Flash ou Flash-Lite</label>
+                  <input type="text" class="input mono" id="bvGeminiModelo" list="modelos-gemini" spellcheck="false" autocomplete="off" placeholder="Vazio desativa a análise">
+                </div>
+              </div>
+              <div class="row-wrap">
+                <button type="button" class="btn btn-xs" id="bvTestarGemini">Testar Chave Agora</button>
+                <a class="btn btn-xs" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio ↗</a>
+                <span class="text-muted text-xs">Você pode pular e configurar depois.</span>
+              </div>
+              <p id="bvGeminiStatus" class="inline-notice" role="status"></p>
+            </div>
+
+            <div class="onboarding-step">
+              <div class="onboarding-step-head">
+                <span class="step-num">3</span>
+                <span class="onboarding-step-title">Impressora térmica</span>
+              </div>
+              <div class="field-grid-3">
+                <div class="field">
+                  <label for="bvTransporte">Transporte</label>
+                  <select class="select" id="bvTransporte">
+                    <option value="simulador">Simulador</option>
+                    <option value="usb">USB compartilhada</option>
+                    <option value="tcp">TCP/IP · 9100</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="bvLargura">Bobina</label>
+                  <select class="select mono" id="bvLargura">
+                    <option value="58">58 mm · 32 col</option>
+                    <option value="80">80 mm · 48 col</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="bvDestino">Destino</label>
+                  <input type="text" class="input mono" id="bvDestino" autocomplete="off">
+                </div>
+              </div>
+              <div class="row-wrap">
+                <button type="button" class="btn btn-xs" id="bvTestarImpressora">Imprimir Cupom de Teste</button>
+                <p id="bvImpressoraStatus" class="inline-notice flex-1" role="status"></p>
+              </div>
+              <pre class="ticket-paper ticket-paper-compact" id="bvTicketPreview" hidden aria-label="Prévia do cupom de teste"></pre>
+            </div>
+
+            <div class="onboarding-step">
+              <div class="onboarding-step-head">
+                <span class="step-num">4</span>
+                <span class="onboarding-step-title">WhatsApp passivo (opcional)</span>
+              </div>
+              <div class="row-wrap">
+                <button type="button" class="btn btn-xs" id="bvConectarWa" disabled>Conectar QR Code</button>
+                <span class="dot dot-warn" id="bvWaDot"></span>
+                <span class="text-sm text-muted" id="bvWaStatus">Consultando…</span>
+              </div>
+              <figure id="bvPareamento" hidden>
+                <div class="qr-box">
+                  <img id="bvQrImg" class="qr-img" alt="QR Code para parear o WhatsApp" width="196" height="196">
+                </div>
+                <figcaption class="qr-caption">Abra Aparelhos conectados no WhatsApp e escaneie o código.</figcaption>
+              </figure>
+            </div>
+
+            <div class="onboarding-footer">
+              <span class="text-muted text-sm">Funciona 100% offline. Tudo pode ser ajustado depois em Configurações.</span>
+              <button type="button" class="btn btn-primary" id="bvConcluir">Concluir e Abrir Balcão</button>
+            </div>
+            <p id="bvErro" class="inline-notice" role="status"></p>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+    <footer class="statusbar" id="mainStatusbar" role="status">
+      <div class="sb-group">
+        <button type="button" class="sb-btn" data-open-conn>
+          <span class="dot dot-warn" id="sbWaDot"></span>
+          <span id="sbWaText">WhatsApp: Consultando…</span>
+        </button>
+        <button type="button" class="sb-btn" data-open-conn>
+          <span class="dot dot-warn" id="sbGeminiDot"></span>
+          <span id="sbGeminiText">IA Gemini: Consultando…</span>
+        </button>
+        <button type="button" class="sb-btn" data-open-conn>
+          <span class="dot dot-warn" id="sbPrinterDot"></span>
+          <span class="mono" id="sbPrinterText">Impressora: Consultando…</span>
+        </button>
+        <button type="button" class="sb-btn sb-accent" data-open-conn>QR Code / Conexões</button>
+      </div>
+
+      <div class="sb-group sb-right">
+        <span class="sb-static" id="sbPassiveText">Leitura passiva</span>
+        <span class="sb-static mono" id="sbVersion">BalcãoOS</span>
+      </div>
+    </footer>
+
+  </div>
+</body>
+</html>

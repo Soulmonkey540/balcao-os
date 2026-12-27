@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="pt-BR" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BalcãoOS · Estoque</title>
+  <link rel="stylesheet" href="/estilos.css">
+  <script type="module" src="/apps/catalogo/catalogo.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="miniapp-header">
+      <div class="brand">
+        <h1>BalcãoOS · Estoque</h1>
+        <span class="mono text-muted miniapp-path">/apps/catalogo</span>
+      </div>
+      <a class="btn btn-xs" href="/">← Voltar ao Balcão</a>
+    </header>
+
+    <main class="workspace">
+      <section class="screen screen-col" aria-label="Cadastro e saldos de estoque">
+        <form class="stock-form-bar" id="stockForm">
+          <input type="hidden" id="stkEditId">
+          <input type="text" class="input mono stk-code" id="stkCode" name="codigo" placeholder="Cód. (opc)" autocomplete="off" aria-label="Código opcional">
+          <input type="text" class="input flex-1" id="stkName" name="nome" placeholder="Nome do produto" autocomplete="off" aria-label="Nome do produto" required>
+          <input type="text" class="input mono stk-price" id="stkPrice" name="preco" inputmode="decimal" pattern="[0-9]+([.,][0-9]{1,2})?" placeholder="Preço (0,00)" autocomplete="off" aria-label="Preço em reais" required>
+          <input type="number" class="input mono stk-num" id="stkQty" name="estoque" min="0" value="0" placeholder="Qtd" aria-label="Estoque atual" required>
+          <input type="number" class="input mono stk-num" id="stkMin" name="estoque_minimo" min="0" value="0" placeholder="Mín" aria-label="Estoque mínimo" required>
+          <button type="submit" class="btn btn-primary btn-xs" id="stkSubmitBtn">Salvar Item</button>
+          <button type="button" class="btn btn-xs" id="stkCancelEdit" hidden>Cancelar</button>
+        </form>
+
+        <div class="toolbar">
+          <div class="toolbar-group">
+            <input type="search" class="input search-stock" id="busca" placeholder="Busca instantânea no estoque…" autocomplete="off" aria-label="Buscar produto">
+            <label class="check-label">
+              <input type="checkbox" id="todos"> Incluir desativados
+            </label>
+          </div>
+          <div class="toolbar-group">
+            <p role="status" class="inline-notice" id="aviso"></p>
+            <span class="mono text-muted text-sm" id="stkCount">0 itens</span>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table" aria-label="Produtos e saldos">
+            <colgroup>
+              <col class="col-stk-cod">
+              <col>
+              <col class="col-stk-preco">
+              <col class="col-stk-qty">
+              <col class="col-stk-min">
+              <col class="col-stk-st">
+              <col class="col-stk-acao">
+            </colgroup>
+            <thead>
+              <tr>
+                <th>Código</th>
+                <th>Produto</th>
+                <th>Preço</th>
+                <th>Estoque Atual</th>
+                <th>Mínimo</th>
+                <th>Status</th>
+                <th>Ações</th>
+              </tr>
+            </thead>
+            <tbody id="stkTbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

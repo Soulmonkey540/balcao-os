@@ -1,0 +1,271 @@
+import { avisar, eventos, fetchJson, parseCentavos, reais } from "/js/api.js";
+
+const formulario = document.querySelector("#stockForm");
+const editIdInput = document.querySelector("#stkEditId");
+const codeInput = document.querySelector("#stkCode");
+const nameInput = document.querySelector("#stkName");
+const priceInput = document.querySelector("#stkPrice");
+const qtyInput = document.querySelector("#stkQty");
+const minInput = document.querySelector("#stkMin");
+const submitBtn = document.querySelector("#stkSubmitBtn");
+const cancelBtn = document.querySelector("#stkCancelEdit");
+
+const busca = document.querySelector("#busca");
+const todos = document.querySelector("#todos");
+const aviso = document.querySelector("#aviso");
+const countLabel = document.querySelector("#stkCount");
+const tabela = document.querySelector("#stkTbody");
+
+const pendentes = new Map();
+let edicao = null;
+let consulta = 0;
+
+function limparFormulario() {
+  edicao = null;
+  formulario.reset();
+  editIdInput.value = "";
+  qtyInput.value = "0";
+  minInput.value = "0";
+  submitBtn.textContent = "Salvar Item";
+  cancelBtn.hidden = true;
+}
+
+function carregarEdicao(produto) {
+  edicao = produto;
+  editIdInput.value = String(produto.id);
+  codeInput.value = produto.codigo ?? "";
+  nameInput.value = produto.nome;
+  priceInput.value = (produto.preco_centavos / 100).toFixed(2).replace(".", ",");
+  qtyInput.value = String(produto.estoque);
+  minInput.value = String(produto.estoque_minimo);
+  submitBtn.textContent = "Atualizar";
+  cancelBtn.hidden = false;
+  nameInput.focus();
+}
+
+formulario.addEventListener("submit", async evento => {
+  evento.preventDefault();
+  const preco_centavos = parseCentavos(priceInput.value);
+  if (preco_centavos === null) {
+    avisar(aviso, "Informe um preço válido com até duas casas decimais.", "warn");
+    priceInput.focus();
+    return;
+  }
+  const dados = {
+    nome: nameInput.value.trim(),
+    codigo: codeInput.value.trim() || null,
+    preco_centavos,
+    estoque: qtyInput.valueAsNumber,
+    estoque_minimo: minInput.valueAsNumber
+  };
+  if (!dados.nome || !Number.isSafeInteger(dados.estoque) || dados.estoque < 0 ||
+      !Number.isSafeInteger(dados.estoque_minimo) || dados.estoque_minimo < 0) {
+    avisar(aviso, "Confira nome, estoque e mínimo do produto.", "warn");
+    return;
+  }
+  if (edicao) {
+    for (const chave of Object.keys(dados)) {
+      if (dados[chave] === edicao[chave]) delete dados[chave];
+    }
+    if (!Object.keys(dados).length) {
+      limparFormulario();
+      return;
+    }
+  }
+  submitBtn.disabled = true;
+  try {
+    await fetchJson(edicao ? "produtos/" + edicao.id : "produtos", {
+      method: edicao ? "PATCH" : "POST",
+      body: dados
+    });
+    limparFormulario();
+    avisar(aviso, "Produto salvo.");
+    void carregar();
+  } catch (falha) {
+    avisar(aviso, falha.definitiva ? falha.message : "Confira o cadastro antes de tentar novamente.", "error");
+  } finally {
+    submitBtn.disabled = false;
+  }
+});
+
+cancelBtn.addEventListener("click", () => {
+  limparFormulario();
+  avisar(aviso, "");
+});
+
+async function ajustar(produto, delta) {
+  const { id } = produto;
+  const anterior = pendentes.get(id);
+  if (anterior?.enviando) return;
+  const movimento = anterior?.dados ?? { delta, chave_operacao: crypto.randomUUID() };
+  pendentes.set(id, { dados: movimento, enviando: true });
+  try {
+    await fetchJson("produtos/" + id + "/movimentos", {
+      method: "POST",
+      body: movimento
+    });
+    pendentes.delete(id);
+    avisar(aviso, "Estoque atualizado.");
+  } catch (falha) {
+    if (falha.definitiva) {
+      pendentes.delete(id);
+      avisar(aviso, falha.message, "warn");
+    } else {
+      pendentes.get(id).enviando = false;
+      avisar(aviso, "Resposta indisponível. Repita o ajuste para conferir o saldo.", "error");
+    }
+  }
+  void carregar();
+}
+
+async function desativar(produto) {
+  if (!confirm("Desativar o produto “" + produto.nome + "”?")) return;
+  try {
+    await fetchJson("produtos/" + produto.id, {
+      method: "PATCH",
+      body: { ativo: false }
+    });
+    if (edicao?.id === produto.id) limparFormulario();
+    avisar(aviso, "Produto desativado.");
+    void carregar();
+  } catch (falha) {
+    avisar(aviso, falha.definitiva ? falha.message : "Confira a situação do produto.", "error");
+  }
+}
+
+function botao(destino, produto, texto, acao, desabilitado = false, classe = "btn btn-xs") {
+  const elemento = document.createElement("button");
+  elemento.type = "button";
+  elemento.className = classe;
+  elemento.textContent = texto;
+  elemento.setAttribute("aria-label", texto + " · " + produto.nome);
+  elemento.id = produto.id + "-" + texto.replaceAll(" ", "-");
+  elemento.disabled = desabilitado;
+  elemento.addEventListener("click", acao);
+  destino.append(elemento);
+}
+
+function exibir(produtos) {
+  const foco = document.activeElement?.id;
+  tabela.replaceChildren();
+  countLabel.textContent = produtos.length + (produtos.length === 1 ? " item" : " itens");
+  if (!produtos.length) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 7;
+    td.className = "cell-empty";
+    td.textContent = "Nenhum produto encontrado.";
+    tr.append(td);
+    tabela.append(tr);
+    return;
+  }
+
+  for (const p of produtos) {
+    const tr = document.createElement("tr");
+    if (!p.ativo) tr.className = "row-inactive";
+
+    const tdCod = document.createElement("td");
+    tdCod.className = "mono text-muted";
+    tdCod.textContent = p.codigo ?? "—";
+
+    const tdNome = document.createElement("td");
+    tdNome.title = p.nome;
+    const nomeStrong = document.createElement("strong");
+    nomeStrong.textContent = p.nome;
+    tdNome.append(nomeStrong);
+
+    const tdPreco = document.createElement("td");
+    tdPreco.className = "mono";
+    tdPreco.textContent = reais(p.preco_centavos);
+
+    const tdSaldo = document.createElement("td");
+    const tdMin = document.createElement("td");
+    tdMin.className = "mono text-muted";
+    tdMin.textContent = String(p.estoque_minimo);
+
+    const tdStatus = document.createElement("td");
+    const baixo = p.estoque <= p.estoque_minimo;
+    const stSpan = document.createElement("span");
+    stSpan.className = !p.ativo ? "text-muted" : baixo ? "text-warn" : "text-ok";
+    stSpan.textContent = !p.ativo ? "Desativado" : baixo ? "Estoque baixo" : "Ativo";
+    tdStatus.append(stSpan);
+
+    const tdAcoes = document.createElement("td");
+    const pendente = pendentes.get(p.id);
+
+    if (!p.ativo || pendente) {
+      const saldoVal = document.createElement("span");
+      saldoVal.className = "mono";
+      saldoVal.textContent = String(p.estoque);
+      tdSaldo.append(saldoVal);
+      if (pendente) {
+        const acoesWrap = document.createElement("div");
+        acoesWrap.className = "stk-actions";
+        botao(
+          acoesWrap,
+          p,
+          pendente.dados.delta > 0 ? "Repetir +1" : "Repetir −1",
+          () => { void ajustar(p, pendente.dados.delta); },
+          pendente.enviando
+        );
+        tdAcoes.append(acoesWrap);
+      }
+    } else {
+      const qtyCtrl = document.createElement("div");
+      qtyCtrl.className = "stk-qty-ctrl";
+      botao(qtyCtrl, p, "−", () => { void ajustar(p, -1); }, !p.estoque, "btn btn-icon");
+      const qtyVal = document.createElement("span");
+      qtyVal.className = "mono stk-qty-val" + (baixo ? " text-warn" : "");
+      qtyVal.textContent = String(p.estoque);
+      qtyCtrl.append(qtyVal);
+      botao(qtyCtrl, p, "+", () => { void ajustar(p, 1); }, false, "btn btn-icon");
+      if (baixo) {
+        const badge = document.createElement("span");
+        badge.className = "text-warn text-xs";
+        badge.textContent = "Baixo";
+        qtyCtrl.append(badge);
+      }
+      tdSaldo.append(qtyCtrl);
+
+      const acoesWrap = document.createElement("div");
+      acoesWrap.className = "stk-actions";
+      botao(acoesWrap, p, "Editar", () => carregarEdicao(p));
+      botao(acoesWrap, p, "Desativar", () => { void desativar(p); });
+      tdAcoes.append(acoesWrap);
+    }
+
+    tr.append(tdCod, tdNome, tdPreco, tdSaldo, tdMin, tdStatus, tdAcoes);
+    tabela.append(tr);
+  }
+
+  if (foco) document.getElementById(foco)?.focus({ preventScroll: true });
+}
+
+async function carregar() {
+  const atual = ++consulta;
+  const parametros = new URLSearchParams({
+    q: busca.value,
+    ativos: todos.checked ? "0" : "1"
+  });
+  try {
+    const produtos = await fetchJson("produtos?" + parametros);
+    if (atual === consulta) exibir(produtos);
+  } catch {
+    if (atual === consulta) avisar(aviso, "Não foi possível atualizar a lista.", "error");
+  }
+}
+
+busca.addEventListener("input", () => { void carregar(); });
+todos.addEventListener("change", () => { void carregar(); });
+
+let atualizacaoTimer;
+function agendarConsulta() {
+  clearTimeout(atualizacaoTimer);
+  atualizacaoTimer = setTimeout(() => { void carregar(); }, 60);
+}
+
+eventos.addEventListener("open", agendarConsulta);
+eventos.addEventListener("produto.atualizado", agendarConsulta);
+eventos.addEventListener("estoque.atualizado", agendarConsulta);
+
+void carregar();
