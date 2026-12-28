@@ -1,49 +1,84 @@
-# BalcãoOS
-
-Aplicativo local para atendimento de balcão e delivery: observa o WhatsApp sem interferir na conversa, extrai pedidos com Gemini, imprime cupons térmicos ESC/POS e mantém caixa, vendas e estoque operando mesmo sem internet.
-
-[![Release](https://img.shields.io/github/v/release/Soulmonkey540/balcao-os?style=flat-square&label=release&color=1F6A52)](https://github.com/Soulmonkey540/balcao-os/releases/latest)
-![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%2F11%20x64-3B4440?style=flat-square)
-![Node.js 22](https://img.shields.io/badge/Node.js-22%20port%C3%A1vel-3B4440?style=flat-square)
-![Local-first / SQLite](https://img.shields.io/badge/Local--first-SQLite-1F6A52?style=flat-square)
-
-<!--
 <p align="center">
-  <img src="docs/prints/painel.png" alt="Painel principal do BalcãoOS" width="900" />
+  <img src="public/icone.png" width="76" alt="BalcãoOS" />
 </p>
--->
+<h1 align="center">BalcãoOS</h1>
+<p align="center">
+  Do pedido no WhatsApp ao cupom térmico, direto no PC do balcão.<br />
+  Caixa, consulta de preços e estoque funcionam mesmo sem internet.
+</p>
+<p align="center">
+  <a href="https://github.com/Soulmonkey540/balcao-os/releases/tag/v1.1.0"><img src="https://img.shields.io/badge/Release-v1.1.0-1F6A52?style=flat-square" alt="Release v1.1.0" /></a>
+  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-3B4440?style=flat-square" alt="Windows 10/11 x64" />
+  <img src="https://img.shields.io/badge/Node.js-22%20port%C3%A1til-3B4440?style=flat-square" alt="Node.js 22 portátil" />
+  <img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/SQLite-Local--first-1F6A52?style=flat-square" alt="SQLite Local-first" />
+  <img src="https://img.shields.io/badge/82%20testes-1F6A52?style=flat-square" alt="82 testes" />
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/Licen%C3%A7a-MIT-3B4440?style=flat-square" alt="Licença MIT" /></a>
+</p>
+<p align="center">
+  <strong><a href="https://github.com/Soulmonkey540/balcao-os/releases/latest">Baixar a versão mais recente para Windows x64</a></strong>
+</p>
 
-## O que ele faz (e o que não faz de propósito)
+## Prévia da interface
 
-**Recursos incluídos**
-- **WhatsApp passivo:** conecta via WebSocket e QR Code local (`@whiskeysockets/baileys`), acompanhando cliente e atendente em conversas individuais.
-- **Extração de pedidos com Gemini:** lê texto e áudio via API do Google AI Studio, identifica pedidos confirmados e destaca trocas ou cancelamentos em uma faixa fixa (`ATENÇÃO: TROCA / ALTERAÇÃO DE PEDIDO`) até reconhecimento manual.
-- **Impressão térmica ESC/POS:** suporte a bobinas de `58 mm` e `80 mm` por USB compartilhada (spooler RAW do Windows), rede TCP/IP na porta `9100` ou simulador integrado.
-- **Caixa, Vendas Hoje e Estoque:** registro de vendas, consulta rápida de preços e mini-app opcional de catálogo e estoque (`/apps/catalogo`), tudo funcional offline.
-- **Backup automático:** cópia semanal consistente do banco SQLite com rotação, mantendo as 4 versões mais recentes em `data/backups/`.
+Na **Expedição**, confira os pedidos, identifique trocas e aprove a impressão com a prévia do cupom ao lado.
 
-**Decisões intencionais**
-- **Não responde clientes no WhatsApp:** nunca envia mensagens, confirmações de leitura ou respostas automáticas; a conversa permanece 100% com o atendente.
-- **Não exige Docker nem nuvem:** roda em um único processo local, sem banco externo, assinatura ou dependência de internet para vender e imprimir.
-- **Não exige permissão de Administrador:** instala no perfil do usuário atual, sem mexer em pastas do sistema nem pedir instalação manual de dependências.
+![Expedição com fila de pedidos, troca pendente e prévia do cupom de 58 mm](docs/screenshots/expedicao.png)
 
----
+| Estoque | Configurações |
+| :---: | :---: |
+| [![Cadastro de produtos, saldos e planilhas Excel](docs/screenshots/estoque.png)](docs/screenshots/estoque.png) | [![Configuração do Gemini e regras da loja a partir do estoque](docs/screenshots/configuracoes.png)](docs/screenshots/configuracoes.png) |
 
-## Instalação Rápida — Windows 10/11 (64-bit)
+O tema **Papel & Pinho** acompanha o modo claro ou escuro do sistema. As capturas mostram o modo claro com dados fictícios.
 
-1. Abra a [página da última release](https://github.com/Soulmonkey540/balcao-os/releases/latest) e baixe **`instalar-balcao-os.bat`**.
-2. Execute o arquivo com duplo clique na conta do operador do caixa.
-3. Abra o atalho **BalcãoOS** na Área de Trabalho e conclua a tela de **Boas-Vindas** (nome da loja, impressora térmica e, quando quiser, chave do Gemini e QR do WhatsApp).
+## O que ele faz
 
-O instalador provisiona tudo de forma isolada em `%LocalAppData%\BalcaoOS` com runtime Node.js 22 portável verificado por SHA-256, cria o atalho em janela limpa (`--app`) e registra a inicialização automática no logon. Atualizações futuras são aplicadas pelo botão **Atualizar Agora** em **Configurações -> Atualização do BalcãoOS**, com backup do banco e rollback automático em caso de falha.
+- **WhatsApp 100% passivo.** O `@whiskeysockets/baileys` acompanha os dois lados das conversas individuais. O telefone é a identificação principal do cliente. Se o sistema não conseguir resolver um `@lid` com segurança, usa o nome disponível e oculta os IDs internos.
+- **Gemini integrado ao Estoque.** A IA interpreta texto e áudio. Com a integração habilitada, o sistema lê automaticamente os produtos ativos do SQLite e os envia como cardápio principal. Em **Configurações → IA (Gemini)**, edite o molde universal pré-preenchido ou use **Preencher com IA usando o Estoque** e revise o rascunho antes de salvar.
+- **Alerta fixo de trocas e cancelamentos.** A faixa **ATENÇÃO: TROCA / ALTERAÇÃO DE PEDIDO** mostra as diferenças até o operador selecionar **Marcar como visto**, mesmo após reiniciar. Se o original já saiu, um cupom especial identifica o pedido e detalha a mudança.
+- **Caixa e Vendas Hoje.** Registre vendas avulsas ou importe pedidos da Expedição. Consulte preços e totais por forma de pagamento. A baixa de estoque é opcional e só ocorre ao confirmar a venda.
+- **Estoque e planilhas Excel (`.xlsx`).** Gerencie produtos offline em `/apps/catalogo`. A importação transacional atualiza produtos pelo nome normalizado para evitar duplicatas e aponta erros por linha. O `exceljs` gera a exportação e a planilha modelo.
+- **Impressão térmica ESC/POS (58 mm e 80 mm).** Use uma impressora USB compartilhada pelo spooler RAW do Windows, TCP/IP na porta `9100` ou o simulador integrado. Um filtro automático bloqueia a impressão acidental de CPF e dados de cartão no cupom.
+- **Configurações unificadas e diagnóstico em tempo real.** Os atalhos do rodapé levam ao pareamento por QR Code, ao teste da chave Gemini e ao cupom de teste com prévia. **Sistema & Diagnóstico** reúne o log de eventos via SSE e o estado dos backups.
+- **Backup automático semanal.** O sistema cria uma cópia consistente do SQLite em modo WAL e mantém as quatro mais recentes em `data/backups/`.
 
-> **Requisito:** Windows 10 ou Windows 11 de 64 bits (x64) e porta local `3000` livre. **Windows 7 e 8/8.1 não são suportados.**
+### Decisões intencionais
 
----
+- **Não responde aos clientes no WhatsApp.** O atendente conduz a conversa. O BalcãoOS não envia mensagens nem confirmações de leitura.
+- **Não exige Docker nem servidor na nuvem.** Um único processo local atende o caixa e a impressora. WhatsApp e Gemini são opcionais e dependem de internet.
+- **Não exige permissão de administrador.** A instalação usa o perfil do operador e inclui as dependências necessárias.
 
-## Arquitetura & Dados Locais
+## Instalação rápida — Windows 10/11 (64-bit)
 
-O servidor sobe apenas em loopback (`http://localhost:3000`) com **Node.js 22**, **TypeScript**, **Express 5**, **SQLite (`better-sqlite3` em modo WAL)**, **Baileys**, impressão **ESC/POS** em TypeScript puro e interface nativa em **HTML, CSS e JavaScript** (sem bundler e com eventos em tempo real via SSE).
+1. Na [última release](https://github.com/Soulmonkey540/balcao-os/releases/latest), baixe **`instalar-balcao-os.bat`**.
+2. Na conta do operador do caixa, execute o arquivo com um duplo clique.
+3. Abra o atalho **BalcãoOS** na Área de Trabalho e conclua as **Boas-Vindas**. Informe o nome da loja e configure a impressora. A chave do Gemini e o pareamento do WhatsApp podem ficar para depois.
+
+> **Requisitos** — Windows 10 ou 11 de 64 bits (x64), porta local `3000` livre e internet para baixar os componentes da instalação. **Windows 7 e 8/8.1 não são suportados.**
+
+O instalador verifica o Node.js 22 portátil por SHA-256, cria o atalho em janela dedicada (`--app`) e configura a inicialização automática ao entrar no Windows.
+
+Para atualizar, abra **Configurações → Sistema & Diagnóstico → Verificar Atualizações** e selecione **Atualizar Agora**. O sistema faz backup do banco antes da atualização e restaura a versão anterior do aplicativo em caso de falha.
+
+## Fluxo e arquitetura
+
+```mermaid
+flowchart LR
+    A["WhatsApp<br/>(Baileys passivo)"] --> B["Debounce"]
+    B --> C["Gemini + Estoque<br/>(SQLite)"]
+    C --> D["Fila de pedidos<br/>(SSE)"]
+    D --> E["Aprovação<br/>no balcão"]
+    E --> F["Cupom ESC/POS<br/>58 mm ou 80 mm"]
+```
+
+O debounce agrupa mensagens da mesma conversa após 12 a 15 segundos de silêncio. O servidor valida a resposta do Gemini e grava o pedido confirmado e seu cupom em uma única transação. Por padrão, o operador aprova a impressão em um clique. A loja também pode ativar a impressão automática.
+
+- **Servidor local** — Node.js 22, TypeScript estrito e Express 5, com acesso restrito a `http://localhost:3000`.
+- **Dados e impressão** — SQLite em modo WAL via `better-sqlite3`, planilhas com `exceljs` e geração de comandos ESC/POS em TypeScript puro.
+- **Interface** — HTML, CSS e JavaScript nativos, política de segurança de conteúdo (CSP) estrita e atualizações em tempo real via Server-Sent Events (SSE).
+- **Testes** — 82 testes em 9 suítes com `node:test` na v1.1.0.
+
+### Dados locais
 
 | Diretório (`%LocalAppData%\BalcaoOS\`) | Conteúdo | Comportamento na atualização |
 | --- | --- | --- |
@@ -51,7 +86,7 @@ O servidor sobe apenas em loopback (`http://localhost:3000`) com **Node.js 22**,
 | `app/` | Código compilado (`dist/`), `migrations/`, `public/`, `scripts/` e `node_modules/` | Substituído de forma atômica via `atualizar.bat` |
 | `data/` | `balcao.db` (+ arquivos WAL), `backups/`, `auth_baileys/` e `logs/` | **Nunca é apagado ou sobrescrito** |
 
-Nenhum dado da loja sai do computador, exceto as chamadas opcionais feitas diretamente à API do Google Gemini com a chave configurada pelo próprio usuário.
+**Privacidade** — Com a análise habilitada, a API do Google Gemini recebe textos e áudios recentes da conversa, as regras da loja e, se selecionado, o catálogo ativo. Áudios podem conter informações sensíveis faladas pelo cliente.
 
 ---
 
@@ -145,3 +180,7 @@ Para desinstalar sem perguntar e garantir a manutenção dos dados:
 ```
 
 </details>
+
+## Licença
+
+[MIT](./LICENSE) © 2026 Gabriel Peres Martins.
