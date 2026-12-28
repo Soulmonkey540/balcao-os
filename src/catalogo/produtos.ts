@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import { ErroCatalogo, registrarMovimento, validarCampos } from "./estoque.js";
 
-interface Produto {
+export interface Produto {
   id: number;
   nome: string;
   codigo: string | null;

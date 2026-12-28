@@ -33,14 +33,14 @@ function destinoGemini(entrada: string) {
   return { modelo, url: "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(modelo) };
 }
 
-export async function testarConexao(chave: string, entrada: string, signal: AbortSignal, opcoes: Opcoes): Promise<string> {
+async function enviarUmaVez(chave: string, entrada: string, signal: AbortSignal, opcoes: Opcoes, body: string) {
   const enviar = opcoes.enviar ?? fetch;
   const { modelo, url } = destinoGemini(entrada);
   try {
     const resposta = await enviar(url + ":generateContent", {
       method: "POST", redirect: "error", signal,
       headers: { "Content-Type": "application/json", "x-goog-api-key": chave },
-      body: JSON.stringify({ contents: [{ parts: [{ text: "ok" }] }], generationConfig: { maxOutputTokens: 1 } })
+      body
     });
     if (!resposta.ok) {
       const status = resposta.status;
@@ -63,13 +63,7 @@ export async function testarConexao(chave: string, entrada: string, signal: Abor
       }
     }
     const dados: unknown = await resposta.json();
-    if (!dados || typeof dados !== "object" || !("candidates" in dados) || !Array.isArray(dados.candidates) ||
-        !dados.candidates.some(c => c?.finishReason === "MAX_TOKENS" ||
-          (c?.finishReason === "STOP" && Array.isArray(c.content?.parts) &&
-            c.content.parts.some((p: { text?: unknown }) => typeof p?.text === "string")))) {
-      throw new ErroGemini(502, "Resposta inesperada do Gemini.");
-    }
-    return modelo;
+    return { modelo, dados };
   } catch (erro) {
     if (erro instanceof ErroGemini) throw erro;
     if (signal.aborted || (erro instanceof Error && ["TimeoutError", "AbortError"].includes(erro.name))) {
@@ -128,4 +122,22 @@ export async function consultar(modelo: string, chave: string, body: string, sig
     informar(ms);
     await aguardar(ms, signal);
   }
+}
+
+export async function testarConexao(chave: string, entrada: string, signal: AbortSignal, opcoes: Opcoes): Promise<string> {
+  const { modelo, dados } = await enviarUmaVez(chave, entrada, signal, opcoes,
+    JSON.stringify({ contents: [{ parts: [{ text: "ok" }] }], generationConfig: { maxOutputTokens: 1 } }));
+  if (!dados || typeof dados !== "object" || !("candidates" in dados) || !Array.isArray(dados.candidates) ||
+      !dados.candidates.some(c => c?.finishReason === "MAX_TOKENS" ||
+        (c?.finishReason === "STOP" && Array.isArray(c.content?.parts) &&
+          c.content.parts.some((p: { text?: unknown }) => typeof p?.text === "string")))) {
+    throw new ErroGemini(502, "Resposta inesperada do Gemini.");
+  }
+  return modelo;
+}
+
+export async function gerarTexto(chave: string, entrada: string, opcoes: Opcoes, body: string) {
+  const { modelo, dados } = await enviarUmaVez(chave, entrada, AbortSignal.timeout(30000), opcoes, body);
+  try { return { modelo, resultado: extrair(dados) }; }
+  catch { throw new ErroGemini(502, "Resposta inesperada do Gemini."); }
 }

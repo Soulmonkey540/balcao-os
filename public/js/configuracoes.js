@@ -1,4 +1,4 @@
-import { aplicarTema, avisar, eventos, fetchJson, lerTema, mostrarTela, registrarLog } from "./api.js";
+import { aplicarTema, avisar, eventos, fetchJson, lerTema, limparLog, mostrarTela, registrarLog } from "./api.js";
 import { carregarLista, renderizarPrevia } from "./impressao.js";
 
 const formulario = document.querySelector("#configuracao");
@@ -10,9 +10,13 @@ const saveBar = document.querySelector("#cfgSaveBar");
 const themeSelect = document.querySelector("#cfgTheme");
 const btnCfgTestGemini = document.querySelector("#btnCfgTestGemini");
 const cfgGeminiTestStatus = document.querySelector("#cfgGeminiTestStatus");
+const btnCfgGerarRegrasIa = document.querySelector("#btnCfgGerarRegrasIa");
+const btnCfgRestaurarMolde = document.querySelector("#btnCfgRestaurarMolde");
+const cfgRegrasStatus = document.querySelector("#cfgRegrasStatus");
 
 const btnCheckUpdate = document.querySelector("#btnCheckUpdate");
 const btnApplyUpdate = document.querySelector("#btnApplyUpdate");
+const btnClearLog = document.querySelector("#btnClearLog");
 const updAtual = document.querySelector("#updAtual");
 const updDisponivel = document.querySelector("#updDisponivel");
 const updMeta = document.querySelector("#updMeta");
@@ -34,6 +38,8 @@ const bvConcluir = document.querySelector("#bvConcluir");
 const bvErro = document.querySelector("#bvErro");
 
 let anterior = {};
+let moldeRegrasPadrao = "";
+let regrasForcadoEditado = false;
 let infoAtualizacao = null;
 let chaveTesteBv = null;
 let onboardingCarregado = false;
@@ -46,7 +52,7 @@ function ativarCategoria(cat) {
   for (const sec of document.querySelectorAll("[data-cfg-section]")) {
     sec.hidden = sec.dataset.cfgSection !== cat;
   }
-  saveBar.hidden = cat === "atualizacao" || cat === "whatsapp";
+  saveBar.hidden = cat === "sistema" || cat === "whatsapp";
 }
 
 export function abrirConfiguracao(cat = "geral") {
@@ -91,8 +97,21 @@ function valoresFormulario() {
   return dados;
 }
 
+function formularioEditado() {
+  if (!carregada) return false;
+  if (regrasForcadoEditado) return true;
+  const atuais = valoresFormulario();
+  return Object.entries(atuais).some(([nome, valor]) => valor !== anterior[nome]);
+}
+
+function sincronizarBotaoSalvar() {
+  btnSalvar.disabled = !carregada || grupo.disabled || !formularioEditado();
+}
+
 function aplicarNaTela(cfg) {
   anterior = cfg;
+  moldeRegrasPadrao = typeof cfg.molde_regras_padrao === "string" ? cfg.molde_regras_padrao : "";
+  regrasForcadoEditado = false;
   document.querySelector("#chave-atual").textContent = cfg.chave_configurada
     ? "Chave salva no servidor. Deixe em branco para mantê-la."
     : "Chave ainda não configurada.";
@@ -107,6 +126,7 @@ function aplicarNaTela(cfg) {
   }
   atualizarDestino(campos.transporte, campos.destino);
   themeSelect.value = lerTema();
+  sincronizarBotaoSalvar();
 }
 
 function popularBoasVindas(cfg) {
@@ -126,7 +146,9 @@ async function configurar(salvar) {
   let mudancas = [];
   if (salvar) {
     const atuais = valoresFormulario();
-    mudancas = Object.entries(atuais).filter(([nome, valor]) => valor !== anterior[nome]);
+    mudancas = Object.entries(atuais).filter(([nome, valor]) =>
+      valor !== anterior[nome] || (nome === "cardapio_regras" && regrasForcadoEditado)
+    );
     if (!mudancas.length) {
       avisar(aviso, "Nenhuma alteração para salvar.");
       return;
@@ -144,6 +166,8 @@ async function configurar(salvar) {
     if (!salvar && !cfg.onboarding_concluido) {
       popularBoasVindas(cfg);
       mostrarTela("boas-vindas");
+    } else if (!salvar && window.location.hash === "#config-ia") {
+      abrirConfiguracao("ia");
     }
     avisar(aviso, salvar ? "Configurações salvas no SQLite local." : "");
     if (salvar) registrarLog("INFO", "Configurações atualizadas pelo operador.");
@@ -154,7 +178,7 @@ async function configurar(salvar) {
     if (!salvar) return;
   } finally {
     grupo.disabled = !carregada;
-    btnSalvar.disabled = !carregada;
+    sincronizarBotaoSalvar();
   }
 }
 
@@ -177,9 +201,74 @@ formulario.addEventListener("invalid", evento => {
   if (sec?.dataset.cfgSection) ativarCategoria(sec.dataset.cfgSection);
 }, true);
 
+formulario.addEventListener("input", sincronizarBotaoSalvar);
+formulario.addEventListener("change", sincronizarBotaoSalvar);
+
 formulario.addEventListener("submit", evento => {
   evento.preventDefault();
   void configurar(true);
+});
+
+function confirmarSubstituicaoRegras(acao) {
+  const atual = campos.cardapio_regras.value.trim();
+  const molde = moldeRegrasPadrao.trim();
+  if (!atual || (molde && atual === molde)) return true;
+  return confirm("O campo já tem texto personalizado. Deseja substituir por " + acao + "?");
+}
+
+btnCfgRestaurarMolde.addEventListener("click", () => {
+  if (!carregada) return;
+  if (!moldeRegrasPadrao) {
+    avisar(cfgRegrasStatus, "Molde padrão indisponível. Recarregue a página.", "warn");
+    return;
+  }
+  if (!confirmarSubstituicaoRegras("o molde padrão")) return;
+  campos.cardapio_regras.value = moldeRegrasPadrao;
+  regrasForcadoEditado = true;
+  sincronizarBotaoSalvar();
+  avisar(cfgRegrasStatus, "Molde padrão aplicado. Clique em Salvar Configurações para gravar.");
+  campos.cardapio_regras.focus();
+});
+
+btnCfgGerarRegrasIa.addEventListener("click", async () => {
+  if (!carregada || btnCfgGerarRegrasIa.disabled) return;
+  if (!confirmarSubstituicaoRegras("o rascunho gerado pela IA")) return;
+  const textoOriginal = btnCfgGerarRegrasIa.textContent;
+  btnCfgGerarRegrasIa.disabled = true;
+  btnCfgRestaurarMolde.disabled = true;
+  btnCfgGerarRegrasIa.textContent = "Gerando com IA…";
+  avisar(cfgRegrasStatus, "Consultando o Estoque ativo e gerando rascunho com o Gemini…");
+  const corpo = {};
+  const nomeLoja = campos.nome_loja.value.trim();
+  const chave = campos.gemini_chave.value.trim();
+  const modelo = campos.gemini_modelo.value.trim();
+  if (nomeLoja) corpo.nome_loja = nomeLoja;
+  if (chave) corpo.gemini_chave = chave;
+  if (modelo) corpo.gemini_modelo = modelo;
+  try {
+    const res = await fetchJson("configuracoes/sugerir-regras", {
+      method: "POST",
+      body: corpo,
+      signal: AbortSignal.timeout(35000)
+    });
+    if (!res?.texto || typeof res.texto !== "string") {
+      throw new Error("A IA não retornou um texto válido.");
+    }
+    campos.cardapio_regras.value = res.texto;
+    regrasForcadoEditado = true;
+    sincronizarBotaoSalvar();
+    const lidos = Number(res.produtos_lidos ?? 0);
+    avisar(cfgRegrasStatus, "Rascunho gerado com " + lidos + " produto(s) ativo(s). Revise e clique em Salvar Configurações.");
+    registrarLog("INFO", "Rascunho de regras gerado pela IA (" + lidos + " produtos lidos).");
+    campos.cardapio_regras.focus();
+  } catch (erro) {
+    avisar(cfgRegrasStatus, erro.message || "Falha ao gerar regras com IA.", "error");
+    registrarLog("WARN", "Geração de regras com IA falhou.");
+  } finally {
+    btnCfgGerarRegrasIa.disabled = false;
+    btnCfgRestaurarMolde.disabled = false;
+    btnCfgGerarRegrasIa.textContent = textoOriginal;
+  }
 });
 
 async function testarGemini(inputChave, inputModelo, statusEl, botao) {
@@ -309,6 +398,10 @@ function linkHttpsSeguro(url) {
   }
 }
 
+btnClearLog?.addEventListener("click", () => {
+  limparLog();
+});
+
 btnCheckUpdate.addEventListener("click", async () => {
   btnCheckUpdate.disabled = true;
   btnApplyUpdate.hidden = true;
@@ -397,10 +490,7 @@ eventos.addEventListener("configuracao.atualizada", async () => {
   if (!carregada || grupo.disabled) return;
   try {
     const cfg = await fetchJson("configuracao");
-    const sujo = Object.entries(valoresFormulario()).some(([nome, valor]) =>
-      nome === "gemini_chave" || valor !== anterior[nome]
-    );
-    if (!carregada || grupo.disabled || sujo) return;
+    if (!carregada || grupo.disabled || formularioEditado()) return;
     aplicarNaTela(cfg);
   } catch {
     // Mantém valores atuais.

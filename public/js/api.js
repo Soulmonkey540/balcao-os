@@ -2,7 +2,7 @@ export const eventos = new EventSource("/api/eventos");
 export const chaveTema = "balcao-tema";
 
 const moeda = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
-const telas = ["pedidos", "caixa", "vendas", "config", "conexoes", "boas-vindas"];
+const telas = ["pedidos", "caixa", "vendas", "config", "boas-vindas"];
 
 export function pad3(num) {
   return String(num).padStart(3, "0");
@@ -73,13 +73,17 @@ export function mostrarTela(nome) {
 }
 
 export function registrarLog(nivel, mensagem) {
-  const box = document.getElementById("connLogBox");
+  const box = document.getElementById("diagLogBox");
   if (!box) return;
   const linha = document.createElement("div");
   linha.textContent = "[" + horaComSegundos() + "] " + String(nivel).padEnd(5, " ") + " " + mensagem;
   box.append(linha);
   while (box.childElementCount > 120) box.firstElementChild?.remove();
   box.scrollTop = box.scrollHeight;
+}
+
+export function limparLog() {
+  document.getElementById("diagLogBox")?.replaceChildren();
 }
 
 export function avisar(elemento, texto, tipo = "") {

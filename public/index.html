@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BalcãoOS · Operação de Balcão</title>
+  <link rel="icon" type="image/svg+xml" href="/icone.svg">
   <link rel="icon" type="image/png" href="/icone.png">
-  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="stylesheet" href="/estilos.css">
   <script type="module" src="/js/api.js"></script>
   <script type="module" src="/js/impressao.js"></script>
@@ -297,7 +298,7 @@
           <button type="button" class="cfg-nav-btn" data-cfg-cat="ia">IA (Gemini)</button>
           <button type="button" class="cfg-nav-btn" data-cfg-cat="impressora">Impressora</button>
           <button type="button" class="cfg-nav-btn" data-cfg-cat="operacao">Operação</button>
-          <button type="button" class="cfg-nav-btn" data-cfg-cat="atualizacao">Atualização</button>
+          <button type="button" class="cfg-nav-btn" data-cfg-cat="sistema">Sistema &amp; Diagnóstico</button>
         </aside>
 
         <div class="cfg-content">
@@ -333,7 +334,6 @@
                   <button type="button" class="btn btn-primary btn-xs" id="cfgWaConectar" disabled>Conectar / Exibir QR Code</button>
                   <button type="button" class="btn btn-xs" id="cfgWaPausa" disabled>Pausar Leitura</button>
                   <button type="button" class="btn btn-xs btn-danger" id="cfgWaDesconectar" disabled>Desconectar</button>
-                  <button type="button" class="btn btn-xs" id="cfgWaDiag">Diagnóstico e Logs</button>
                 </div>
                 <p id="cfgWaAviso" class="inline-notice" role="status"></p>
               </div>
@@ -365,36 +365,46 @@
               <!-- IA (Gemini) -->
               <div class="cfg-section" data-cfg-section="ia" hidden>
                 <div class="cfg-title">IA — Google AI Studio (Gemini)</div>
-                <div class="field">
-                  <label for="cfgGeminiChave">Chave API Gemini (da loja)</label>
-                  <input type="password" class="input mono" id="cfgGeminiChave" name="gemini_chave" autocomplete="new-password" placeholder="Cole a chave da API do Google AI Studio">
-                  <span class="text-muted text-sm" id="chave-atual"></span>
-                </div>
-                <div class="field-grid-2">
-                  <div class="field">
-                    <label for="cfgGeminiModelo">Modelo Flash ou Flash-Lite</label>
-                    <input type="text" class="input mono" id="cfgGeminiModelo" name="gemini_modelo" list="modelos-gemini" spellcheck="false" autocomplete="off" placeholder="gemini-3.5-flash-lite · vazio desativa">
-                    <datalist id="modelos-gemini">
-                      <option value="gemini-3.5-flash-lite"></option>
-                      <option value="gemini-2.5-flash"></option>
-                    </datalist>
-                    <span class="text-muted text-xs">Padrão para novas instalações e testes com campo vazio — gemini-3.5-flash-lite. Salvar em branco desativa a análise.</span>
-                  </div>
-                  <div class="field">
-                    <label for="btnCfgTestGemini">Validação</label>
+                <div class="wa-card">
+                  <div class="wa-card-head">
                     <div class="row-inline">
-                      <button type="button" class="btn btn-xs" id="btnCfgTestGemini">Testar Chave</button>
-                      <a class="btn btn-xs" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio ↗</a>
+                      <span class="dot dot-warn" id="cfgGeminiDot"></span>
+                      <strong id="cfgGeminiEstado">Consultando…</strong>
                     </div>
                   </div>
+                  <div class="mono text-muted text-sm" id="cfgGeminiInfo">Modelo: — | Debounce: —</div>
+                  <div class="field">
+                    <label for="cfgGeminiChave">Chave API Gemini (da loja)</label>
+                    <input type="password" class="input mono" id="cfgGeminiChave" name="gemini_chave" autocomplete="new-password" placeholder="Cole a chave da API do Google AI Studio">
+                    <span class="text-muted text-sm" id="chave-atual"></span>
+                  </div>
+                  <div class="row-wrap">
+                    <button type="button" class="btn btn-xs" id="btnCfgTestGemini">Testar Chave Gemini</button>
+                    <a class="btn btn-xs" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio ↗</a>
+                  </div>
+                  <p id="cfgGeminiTestStatus" class="inline-notice" role="status"></p>
                 </div>
-                <p id="cfgGeminiTestStatus" class="inline-notice" role="status"></p>
                 <div class="field">
-                  <label for="cfgCardapio">Cardápio e regras da loja</label>
-                  <textarea class="textarea" id="cfgCardapio" name="cardapio_regras" rows="5"></textarea>
+                  <label for="cfgGeminiModelo">Modelo Flash ou Flash-Lite</label>
+                  <input type="text" class="input mono" id="cfgGeminiModelo" name="gemini_modelo" list="modelos-gemini" spellcheck="false" autocomplete="off" placeholder="gemini-3.5-flash-lite · vazio desativa">
+                  <datalist id="modelos-gemini">
+                    <option value="gemini-3.5-flash-lite"></option>
+                    <option value="gemini-2.5-flash"></option>
+                  </datalist>
+                  <span class="text-muted text-xs">Padrão para novas instalações e testes com campo vazio — gemini-3.5-flash-lite. Salvar em branco desativa a análise.</span>
+                </div>
+                <div class="field">
+                  <label for="cfgCardapio">Regras da Loja, Adicionais e Avulsos</label>
+                  <span class="text-muted text-xs">O cardápio principal já é lido automaticamente dos produtos ativos do Estoque. Use este campo para formas de pagamento, entrega/retirada, adicionais e itens avulsos.</span>
+                  <div class="row-wrap">
+                    <button type="button" class="btn btn-xs" id="btnCfgGerarRegrasIa">Preencher com IA usando o Estoque</button>
+                    <button type="button" class="btn btn-xs" id="btnCfgRestaurarMolde">Restaurar molde padrão</button>
+                  </div>
+                  <p id="cfgRegrasStatus" class="inline-notice" role="status"></p>
+                  <textarea class="textarea cfg-regras-textarea" id="cfgCardapio" name="cardapio_regras" rows="9"></textarea>
                 </div>
                 <label class="check-label">
-                  <input type="checkbox" name="incluir_catalogo"> Incluir nomes dos produtos ativos no contexto
+                  <input type="checkbox" name="incluir_catalogo"> Incluir produtos ativos do Estoque automaticamente no prompt da IA
                 </label>
                 <div class="privacy-box">
                   <strong>Privacidade:</strong> Com chave e modelo configurados, o Gemini recebe textos e áudios da conversa. O áudio pode conter dados falados. O sistema proíbe extrair, registrar ou imprimir CPF e dados de cartão.
@@ -404,6 +414,20 @@
               <!-- Impressora -->
               <div class="cfg-section" data-cfg-section="impressora" hidden>
                 <div class="cfg-title">Impressora Térmica (ESC/POS RAW)</div>
+                <div class="wa-card">
+                  <div class="wa-card-head">
+                    <div class="row-inline">
+                      <span class="dot dot-warn" id="cfgPrinterDot"></span>
+                      <strong id="cfgPrinterEstado">Consultando…</strong>
+                    </div>
+                  </div>
+                  <div class="mono text-muted text-sm" id="cfgPrinterInfo">Transporte: —</div>
+                  <div class="row-wrap">
+                    <button type="button" class="btn btn-primary btn-xs" id="teste">Imprimir Cupom de Teste</button>
+                  </div>
+                  <p id="aviso-teste" class="inline-notice" role="status"></p>
+                  <pre class="ticket-paper ticket-paper-compact" id="cfgTicketPreview" aria-label="Prévia do último cupom de teste"></pre>
+                </div>
                 <div class="field-grid-2">
                   <div class="field">
                     <label for="cfgTransporte">Transporte</label>
@@ -485,9 +509,13 @@
                 </div>
               </div>
 
-              <!-- Atualização -->
-              <div class="cfg-section" data-cfg-section="atualizacao" hidden>
-                <div class="cfg-title">Atualização do BalcãoOS</div>
+            </fieldset>
+
+            <!-- Sistema & Diagnóstico -->
+            <div class="cfg-section" data-cfg-section="sistema" hidden>
+              <div class="cfg-title">Sistema &amp; Diagnóstico</div>
+              <div class="wa-card">
+                <strong class="cfg-subtitle">Atualizações</strong>
                 <div class="upd-grid">
                   <div class="upd-cell">
                     <div class="kpi-label">Versão instalada</div>
@@ -505,12 +533,18 @@
                   <a class="btn btn-xs" id="updReleaseLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Ver Notas ↗</a>
                 </div>
                 <p id="updStatus" class="inline-notice" role="status"></p>
-                <div class="privacy-box">
-                  Um backup consistente do SQLite é criado antes de aplicar qualquer atualização. A pasta <span class="mono">./data/</span> é preservada integralmente.
-                </div>
               </div>
-
-            </fieldset>
+              <div class="privacy-box">
+                <strong>Backup e dados locais:</strong> o sistema mantém backup semanal rotativo em <span class="mono">./data/backups/</span> (últimas 4 cópias) e cria um backup consistente do SQLite antes de aplicar qualquer atualização. A pasta <span class="mono">./data/</span> é preservada integralmente.
+              </div>
+              <div class="wa-card">
+                <div class="row-between">
+                  <strong class="cfg-subtitle">Log em tempo real (SSE)</strong>
+                  <button type="button" class="btn btn-xs" id="btnClearLog">Limpar log</button>
+                </div>
+                <div class="log-box" id="diagLogBox" role="log" aria-live="polite" aria-label="Log operacional em tempo real"></div>
+              </div>
+            </div>
 
             <div class="cfg-save-bar" id="cfgSaveBar">
               <button type="submit" class="btn btn-primary" id="btnCfgSalvar" disabled>Salvar Configurações</button>
@@ -520,69 +554,7 @@
         </div>
       </section>
 
-      <!-- TELA 5: CONEXÕES & QR -->
-      <section class="screen screen-col" id="screen-conexoes" aria-label="Conexões e diagnóstico" hidden>
-        <div class="toolbar">
-          <strong>Conexões, Pareamento QR &amp; Diagnóstico</strong>
-          <button type="button" class="btn btn-xs" id="btnCloseConexoes">← Voltar para Pedidos</button>
-        </div>
-
-        <div class="conn-grid">
-          <div class="conn-col">
-            <div class="conn-head">1. WhatsApp (Baileys — Modo Passivo)</div>
-            <div class="row-inline">
-              <span class="dot dot-warn" id="connWaDot"></span>
-              <strong id="whatsapp">Consultando…</strong>
-            </div>
-            <p class="text-muted text-base-sm">
-              Modo 100% passivo: lê conversas individuais para identificar pedidos e nunca envia mensagens para clientes.
-            </p>
-            <figure id="pareamento" hidden>
-              <div class="qr-box">
-                <img class="qr-img" alt="QR Code para conectar o WhatsApp" width="196" height="196">
-              </div>
-              <figcaption class="qr-caption">No WhatsApp, abra Aparelhos conectados e escolha Conectar um aparelho.</figcaption>
-            </figure>
-            <div class="row-wrap">
-              <button type="button" class="btn btn-xs" id="conectar" disabled>Conectar QR Code</button>
-              <button type="button" class="btn btn-xs" id="connPausa" disabled>Pausar Leitura</button>
-              <button type="button" class="btn btn-xs btn-danger" id="connDesconectar" disabled>Desconectar</button>
-            </div>
-            <p id="aviso-leitura" class="inline-notice" role="status"></p>
-          </div>
-
-          <div class="conn-col">
-            <div class="conn-head">2. IA (Google AI Studio / Gemini)</div>
-            <div class="row-inline">
-              <span class="dot dot-warn" id="connGeminiDot"></span>
-              <strong id="gemini">Consultando…</strong>
-            </div>
-            <div class="mono text-muted text-sm" id="connGeminiInfo">Modelo: — | Debounce: —</div>
-            <div class="row-wrap">
-              <button type="button" class="btn btn-xs" id="btnConnTestGemini">Testar Chave Gemini</button>
-            </div>
-            <p id="aviso-gemini-conn" class="inline-notice" role="status"></p>
-          </div>
-
-          <div class="conn-col">
-            <div class="conn-head">3. Impressora Térmica</div>
-            <div class="row-inline">
-              <span class="dot dot-warn" id="connPrinterDot"></span>
-              <strong id="impressora">Consultando…</strong>
-            </div>
-            <div class="mono text-muted text-sm" id="connPrinterInfo">Transporte: —</div>
-            <div class="row-wrap">
-              <button type="button" class="btn btn-primary btn-xs" id="teste">Imprimir Cupom de Teste</button>
-            </div>
-            <p id="aviso-teste" class="inline-notice" role="status"></p>
-            <pre class="ticket-paper ticket-paper-compact" id="connTicketPreview" aria-label="Prévia do último cupom de teste"></pre>
-          </div>
-        </div>
-
-        <div class="log-box" id="connLogBox" aria-label="Log operacional"></div>
-      </section>
-
-      <!-- TELA 6: BOAS-VINDAS (PRIMEIRO ACESSO) -->
+      <!-- TELA 5: BOAS-VINDAS (PRIMEIRO ACESSO) -->
       <section class="screen screen-col" id="screen-boas-vindas" aria-label="Configuração inicial" hidden>
         <div class="onboarding-scroll">
           <div class="onboarding-card">
@@ -698,15 +670,14 @@
           <span class="dot dot-warn" id="sbWaDot"></span>
           <span id="sbWaText">WhatsApp: Consultando…</span>
         </button>
-        <button type="button" class="sb-btn" data-open-conn>
+        <button type="button" class="sb-btn" id="sbGeminiBtn" data-open-cfg="ia" aria-label="Abrir configuração de IA Gemini em Configurações">
           <span class="dot dot-warn" id="sbGeminiDot"></span>
           <span id="sbGeminiText">IA Gemini: Consultando…</span>
         </button>
-        <button type="button" class="sb-btn" data-open-conn>
+        <button type="button" class="sb-btn" id="sbPrinterBtn" data-open-cfg="impressora" aria-label="Abrir configuração de Impressora em Configurações">
           <span class="dot dot-warn" id="sbPrinterDot"></span>
           <span class="mono" id="sbPrinterText">Impressora: Consultando…</span>
         </button>
-        <button type="button" class="sb-btn sb-accent" data-open-conn>QR Code / Conexões</button>
       </div>
 
       <div class="sb-group sb-right">

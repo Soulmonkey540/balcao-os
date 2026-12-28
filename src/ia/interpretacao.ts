@@ -1,3 +1,4 @@
+import { sugerirRegras, type OpcoesRegras } from "./regras.js";
 import { validarChaveGemini } from "../config.js";
 import { decidir } from "../pedidos/pedidos.js";
 import type Database from "better-sqlite3";
@@ -49,6 +50,10 @@ export class Interpretacao {
     this.espera.delete(id);
     const mudou = this.ativas.delete(id);
     if (this.revisoes.delete(id) || mudou) this.publicar();
+  }
+
+  sugerirRegras(opcoes?: OpcoesRegras) {
+    return sugerirRegras(this.db, this.opcoes, opcoes);
   }
 
   async testarChave(chaveInformada?: string, modeloInformado?: string): Promise<{ ok: true; modelo: string; latencia_ms: number }> {

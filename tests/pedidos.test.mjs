@@ -103,7 +103,10 @@ for (const modo of ["aprovacao", "automatico"]) test("dist, HTTP, SSE, troca e c
   await a.reiniciar();
   const dados = await api("alertas");
   assert.equal(dados.length, 2);
-  const elemento = () => ({ append(...filhos) { this.filhos = filhos; } });
+  const elemento = () => ({
+    append(...filhos) { this.filhos = filhos; },
+    addEventListener(tipo, ouvir) { this[tipo] = ouvir; }
+  });
   globalThis.document = { createElement: elemento };
   t.after(() => { delete globalThis.document; });
   const faixa = { hidden: true, querySelector: () => ({ replaceChildren(...linhas) { faixa.linhas = linhas; } }) };
@@ -111,7 +114,7 @@ for (const modo of ["aprovacao", "automatico"]) test("dist, HTTP, SSE, troca e c
   exibirAlertas(faixa, dados, visto);
   assert.equal(faixa.hidden, false);
   assert.match(faixa.linhas[0].filhos[0].textContent, /Pedido nº 1.*Trocar cola por guaraná/);
-  await faixa.linhas[0].filhos[1].onclick();
+  await faixa.linhas[0].filhos[1].click();
   await visto(1);
   assert.deepEqual((await api("alertas")).map(a => a.id), [2]);
   const repetir = () => api("tickets/2/reimprimir", { chave_operacao: "copia" }, 202);

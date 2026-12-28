@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BalcãoOS · Estoque</title>
+  <link rel="icon" type="image/svg+xml" href="/icone.svg">
   <link rel="icon" type="image/png" href="/icone.png">
-  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="stylesheet" href="/estilos.css">
   <script type="module" src="/apps/catalogo/catalogo.js"></script>
 </head>
@@ -44,9 +45,26 @@
         </form>
       </aside>
       <section class="screen screen-col" aria-label="Produtos e saldos de estoque">
-        <div class="toolbar">
-          <p role="status" class="inline-notice" id="aviso"></p>
+        <div class="toolbar stk-toolbar">
+          <div class="toolbar-group stk-excel-actions">
+            <input type="file" id="stkImportFile" class="file-input-hidden" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Selecionar planilha Excel (.xlsx)">
+            <button type="button" class="btn btn-xs" id="btnImportXlsx">Importar Excel (.xlsx)</button>
+            <a class="btn btn-xs" id="btnExportXlsx" href="/api/produtos/exportar.xlsx" download="estoque-balcao-os.xlsx">Exportar Excel (.xlsx)</a>
+            <a class="btn btn-xs" id="btnModeloXlsx" href="/api/produtos/modelo.xlsx" download="modelo-estoque-balcao-os.xlsx">Baixar modelo (.xlsx)</a>
+          </div>
           <span class="mono text-muted text-sm" id="stkCount">0 itens</span>
+        </div>
+
+        <div class="stk-feedback">
+          <p role="status" class="inline-notice" id="aviso"></p>
+          <div class="stk-import-detalhes" id="stkImportDetalhes" hidden></div>
+          <div class="stk-tip-bar" id="stkRegrasDica" hidden>
+            <span>Dica: suas regras da loja ainda estão vazias ou no molde padrão. Gere um rascunho com IA lendo seu Estoque atual em Configurações.</span>
+            <div class="row-inline">
+              <a class="btn btn-xs" href="/#config-ia">Abrir Configurações ↗</a>
+              <button type="button" class="btn btn-xs" id="stkDicaFechar">Fechar</button>
+            </div>
+          </div>
         </div>
 
         <div class="table-wrap">

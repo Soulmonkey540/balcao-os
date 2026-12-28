@@ -26,6 +26,10 @@ export class Eventos {
     });
   }
 
+  catalogoAtualizado(criados: number, atualizados: number): void {
+    this.emitir("produto.atualizado", { lote: true, criados, atualizados });
+  }
+
   publicar(produto_id: number, estoque?: number): void {
     const evento = estoque === undefined ? "produto.atualizado" : "estoque.atualizado";
     this.emitir(evento, { produto_id, estoque });

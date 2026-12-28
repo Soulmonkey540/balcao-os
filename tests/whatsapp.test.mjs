@@ -253,9 +253,16 @@ test("HTTP local, QR sem cache, SSE sem segredos, pausa, painel e impressão sim
     method, headers: { origin: origem, "Content-Type": "application/json" },
     body: JSON.stringify(dados), signal: AbortSignal.timeout(5000)
   });
-  const favicon = await fetch(origin + "/favicon.ico");
-  assert.equal(favicon.status, 200);
-  assert.deepEqual(Buffer.from(await favicon.arrayBuffer()), readFileSync("scripts/balcao.ico"));
+  for (const [rota, arquivo, tipo] of [
+    ["/icone.svg", "public/icone.svg", /^image\/svg\+xml(?:;|$)/],
+    ["/icone.png", "public/icone.png", /^image\/png(?:;|$)/],
+    ["/favicon.ico", "scripts/balcao.ico", /^image\/(?:x-icon|vnd\.microsoft\.icon)(?:;|$)/]
+  ]) {
+    const resposta = await fetch(origin + rota);
+    assert.equal(resposta.status, 200, rota);
+    assert.match(resposta.headers.get("content-type"), tipo);
+    assert.deepEqual(Buffer.from(await resposta.arrayBuffer()), readFileSync(arquivo));
+  }
   const pagina = await (await fetch(origin)).text();
   for (const botao of ["Conectar QR Code", "Pausar Leitura", "Imprimir Cupom de Teste"]) assert.ok(pagina.includes(botao));
   const fluxo = await api("eventos");

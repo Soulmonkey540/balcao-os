@@ -128,12 +128,7 @@ function validarStaging(dir, rel = "") {
 }
 
 try {
-  for (const nome of arquivosBase) {
-    if (nome === "scripts/balcao.ico" && !existsSync(join(raiz, nome))) {
-      mkdirSync(join(destino, "scripts"), { recursive: true });
-      execFileSync(process.execPath, [join(raiz, "scripts/gerar-icone.mjs"), join(destino, nome)], { windowsHide: true });
-    } else copiar(nome);
-  }
+  for (const nome of arquivosBase) copiar(nome);
 
   const { packages } = JSON.parse(readFileSync(join(raiz, "package-lock.json"), "utf8"));
   for (const [nome, pacote] of Object.entries(packages)) {
@@ -148,6 +143,9 @@ try {
 
   prepararDicionarios();
   validarStaging(destino);
+  for (const nome of ["public/icone.svg", "public/icone.png", "scripts/balcao.ico"]) {
+    if (!existsSync(join(destino, nome))) throw new Error("Ícone ausente no staging: " + nome);
+  }
 
   const binarioSqlite = join(destino, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node");
   if (!existsSync(binarioSqlite)) {
@@ -159,7 +157,7 @@ try {
     [
       "--input-type=module",
       "-e",
-      "import './dist/main.js'; import '@whiskeysockets/baileys'; import { abrirBanco } from './dist/db/conexao.js'; (await abrirBanco(':memory:')).close()"
+      "import 'exceljs'; import './dist/main.js'; import '@whiskeysockets/baileys'; import { abrirBanco } from './dist/db/conexao.js'; (await abrirBanco(':memory:')).close()"
     ],
     { cwd: destino, stdio: "inherit" }
   );

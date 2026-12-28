@@ -161,7 +161,7 @@ test("painel e SQLite em disco, áudio transitório, catálogo opcional, SSE e f
   });
   assert.equal(config.status, 200);
   assert.doesNotMatch(await config.text(), /segredo/);
-  db.exec("INSERT INTO produtos(nome,preco_centavos,ativo) VALUES ('Suco',12345,1),('Oculto',100,0)");
+  db.exec("INSERT INTO produtos(nome,preco_centavos,ativo) VALUES ('Suco',12345,1),('Oculto',100,0),('Chá',500,1); UPDATE produtos SET codigo='B01' WHERE nome='Chá'");
   await api("/api/whatsapp/conectar", "POST", {});
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const resultados = [];
@@ -181,6 +181,7 @@ test("painel e SQLite em disco, áudio transitório, catálogo opcional, SSE e f
   assert.doesNotMatch(url + body, /segredo-ficticio|12345|Oculto|whatsapp.net|123\.456|mediaKey/);
   assert.deepEqual(JSON.parse(JSON.parse(body).contents[0].parts[1].text),
     { remetente: "ATENDENTE", nova: true, conteudo: "segredo-conversa" });
+  assert.equal(JSON.parse(JSON.parse(body).contents[0].parts[0].text).catalogo, "Chá | R$ 5,00 | B01\nSuco | R$ 123,45");
   for (const campo of ["CLIENTE", "Entrega local", "Suco", "audio/ogg",
     Buffer.from("voz-ficticia").toString("base64")]) assert.ok(body.includes(campo));
   assert.deepEqual(JSON.parse(body).generationConfig.responseJsonSchema, contrato);
@@ -504,4 +505,68 @@ test("confirmação incerta não trava a sessão e só a compra clara gera ticke
   await enviar("c", "Manda um X Bacon pra entregar, dinheiro com troco para 100");
   assert.equal(db.prepare("SELECT count(*) FROM pedidos").pluck().get(), 1);
   assert.equal(db.prepare("SELECT count(*) FROM tickets").pluck().get(), 1);
+});
+
+import { criarServidor } from "../dist/http/servidor.js";
+import { formatarCatalogoAtivo, LIMITE_ITENS_CATALOGO_PROMPT, LIMITE_CHARS_CATALOGO_PROMPT } from "../dist/ia/prompt.js";
+import { MOLDE_REGRAS_PADRAO } from "../dist/config.js";
+
+test("catálogo ativo respeita os dois limites sem cortar linhas", async t => {
+  const db = await abrirBanco(":memory:");
+  t.after(() => db.close());
+  const inserir = db.prepare("INSERT INTO produtos(nome,preco_centavos) VALUES (?,100)");
+  for (let i = 0; i < 320; i++) inserir.run("Item " + i);
+  const curto = formatarCatalogoAtivo(db);
+  assert.equal(curto.totalAtivos, 320);
+  assert.equal(curto.incluidos, LIMITE_ITENS_CATALOGO_PROMPT);
+  assert.equal(curto.truncado, true);
+  db.prepare("UPDATE produtos SET nome=nome || ?").run("a".repeat(150));
+  const longo = formatarCatalogoAtivo(db);
+  assert.ok(longo.texto.length <= LIMITE_CHARS_CATALOGO_PROMPT);
+  assert.ok(longo.incluidos < curto.incluidos && longo.truncado);
+  assert.match(longo.texto, /R\$ 1,00$/);
+});
+
+test("molde e sugestão de regras usam estoque ativo sem salvar nem expor erros externos", async t => {
+  const db = await abrirBanco(":memory:");
+  const eventos = new Eventos();
+  let enviado, falha = 0, texto = MOLDE_REGRAS_PADRAO;
+  const ia = new Interpretacao(db, eventos, assert.fail, { enviar: async (url, opcoes) => {
+    enviado = JSON.parse(opcoes.body);
+    if (falha) return new Response(url + chave, { status: falha });
+    return resposta({ texto });
+  } });
+  const servidor = criarServidor(db, assert.fail, eventos, undefined, undefined, ia).listen(0, "127.0.0.1");
+  await new Promise(resolve => servidor.once("listening", resolve));
+  t.after(() => { servidor.close(); db.close(); });
+  const origin = "http://127.0.0.1:" + servidor.address().port;
+  const config = async () => (await fetch(origin + "/api/configuracao")).json();
+  const post = (dados, rota = "configuracoes") => fetch(origin + "/api/" + rota + "/sugerir-regras", {
+    method: "POST", headers: { origin, "Content-Type": "application/json" }, body: JSON.stringify(dados)
+  });
+  db.exec("UPDATE configuracao SET cardapio_regras='  '");
+  assert.equal((await config()).molde_regras_padrao, texto);
+  assert.equal((await config()).cardapio_regras, texto);
+  assert.equal(db.prepare("SELECT cardapio_regras FROM configuracao").pluck().get(), "  ");
+  assert.equal((await post({})).status, 400);
+  db.prepare("UPDATE configuracao SET gemini_chave=?, cardapio_regras='Manual'").run(chave);
+  db.exec("INSERT INTO produtos(nome,preco_centavos,ativo) VALUES ('Chá',500,1),('Oculto',100,0)");
+  const antes = db.prepare("SELECT * FROM configuracao").get();
+  assert.equal((await config()).cardapio_regras, "Manual");
+  assert.deepEqual(await (await post({ nome_loja: "Loja fictícia" })).json(),
+    { texto, origem: "gemini", produtos_lidos: 1, modelo });
+  assert.deepEqual(JSON.parse(enviado.contents[0].parts[0].text),
+    { nome_loja: "Loja fictícia", estoque_ativo: "Chá | R$ 5,00", molde: texto });
+  assert.equal(enviado.generationConfig.responseJsonSchema.additionalProperties, false);
+  for (const dados of [{ extra: "" }, { nome_loja: 2 }, { gemini_modelo: "modelo" }]) {
+    assert.equal((await post(dados)).status, 400);
+  }
+  texto = "CPF";
+  assert.equal((await post({})).status, 502);
+  for (falha of [400, 401, 403, 404, 429, 503, 504]) {
+    const res = await post({}, "configuracao");
+    assert.equal(res.status, falha);
+    assert.doesNotMatch(await res.text(), /segredo|https|googleapis/);
+  }
+  assert.deepEqual(db.prepare("SELECT * FROM configuracao").get(), antes);
 });

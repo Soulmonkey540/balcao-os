@@ -16,6 +16,14 @@ const todos = document.querySelector("#todos");
 const aviso = document.querySelector("#aviso");
 const countLabel = document.querySelector("#stkCount");
 const tabela = document.querySelector("#stkTbody");
+const btnImportXlsx = document.querySelector("#btnImportXlsx");
+const inputImportFile = document.querySelector("#stkImportFile");
+const importDetalhes = document.querySelector("#stkImportDetalhes");
+const regrasDica = document.querySelector("#stkRegrasDica");
+const dicaFechar = document.querySelector("#stkDicaFechar");
+
+const LIMITE_XLSX_BYTES = 5 * 1024 * 1024;
+const MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 const pendentes = new Map();
 let edicao = null;
@@ -268,6 +276,115 @@ async function carregar() {
     if (atual === consulta) avisar(aviso, "Não foi possível atualizar a lista.", "error");
   }
 }
+
+function limparDetalhesImportacao() {
+  importDetalhes.replaceChildren();
+  importDetalhes.hidden = true;
+}
+
+function exibirErrosImportacao(erros) {
+  limparDetalhesImportacao();
+  if (!Array.isArray(erros) || !erros.length) return;
+  const cabecalho = document.createElement("div");
+  cabecalho.className = "row-between";
+  const tituloErros = document.createElement("strong");
+  tituloErros.className = "text-xs text-warn";
+  tituloErros.textContent = "Linhas com problema (" + erros.length + ")";
+  const fechar = document.createElement("button");
+  fechar.type = "button";
+  fechar.className = "btn btn-xs";
+  fechar.textContent = "Fechar";
+  fechar.addEventListener("click", limparDetalhesImportacao);
+  cabecalho.append(tituloErros, fechar);
+
+  const lista = document.createElement("ul");
+  lista.className = "stk-import-lista";
+  for (const item of erros) {
+    const li = document.createElement("li");
+    const linha = item?.linha ?? "?";
+    const motivo = item?.motivo ?? "Dados inválidos.";
+    li.textContent = "Linha " + linha + ": " + motivo;
+    lista.append(li);
+  }
+  importDetalhes.append(cabecalho, lista);
+  importDetalhes.hidden = false;
+}
+
+async function verificarDicaRegras() {
+  try {
+    const cfg = await fetchJson("configuracao");
+    const atual = String(cfg?.cardapio_regras ?? "").trim();
+    const molde = String(cfg?.molde_regras_padrao ?? "").trim();
+    if (!atual || (molde && atual === molde)) {
+      regrasDica.hidden = false;
+    }
+  } catch {
+    // Dica opcional; falha silenciosa.
+  }
+}
+
+btnImportXlsx.addEventListener("click", () => {
+  if (btnImportXlsx.disabled) return;
+  inputImportFile.value = "";
+  inputImportFile.click();
+});
+
+dicaFechar.addEventListener("click", () => {
+  regrasDica.hidden = true;
+});
+
+inputImportFile.addEventListener("change", async () => {
+  const arquivo = inputImportFile.files?.[0];
+  if (!arquivo) return;
+  limparDetalhesImportacao();
+  if (!/\.xlsx$/i.test(arquivo.name)) {
+    avisar(aviso, "Selecione um arquivo Excel com extensão .xlsx.", "warn");
+    inputImportFile.value = "";
+    return;
+  }
+  if (arquivo.size > LIMITE_XLSX_BYTES) {
+    avisar(aviso, "O arquivo excede o limite de 5 MB.", "warn");
+    inputImportFile.value = "";
+    return;
+  }
+  btnImportXlsx.disabled = true;
+  const textoOriginal = btnImportXlsx.textContent;
+  btnImportXlsx.textContent = "Importando…";
+  avisar(aviso, "Importando planilha Excel…");
+  try {
+    const resposta = await fetch("/api/produtos/importar.xlsx", {
+      method: "POST",
+      headers: { "Content-Type": MIME_XLSX },
+      body: arquivo,
+      signal: AbortSignal.timeout(30000)
+    });
+    const dados = await resposta.json().catch(() => null);
+    if (!resposta.ok || !dados) {
+      avisar(aviso, dados?.mensagem || "Não foi possível importar a planilha.", "error");
+      return;
+    }
+    const criados = Number(dados.criados ?? 0);
+    const atualizados = Number(dados.atualizados ?? 0);
+    const ignorados = Number(dados.ignorados ?? 0);
+    const totalLidos = Number(dados.total_lidos ?? 0);
+    if (!totalLidos) {
+      avisar(aviso, "Nenhum produto encontrado na planilha.", "warn");
+    } else {
+      const resumo = criados + " criados, " + atualizados + " atualizados, " +
+        ignorados + " ignorados (" + totalLidos + " lidos).";
+      avisar(aviso, resumo, ignorados > 0 ? "warn" : "");
+    }
+    exibirErrosImportacao(dados.erros);
+    await carregar();
+    if (criados > 0 || atualizados > 0) void verificarDicaRegras();
+  } catch {
+    avisar(aviso, "Falha ao enviar a planilha. Confira o arquivo e tente novamente.", "error");
+  } finally {
+    btnImportXlsx.disabled = false;
+    btnImportXlsx.textContent = textoOriginal;
+    inputImportFile.value = "";
+  }
+});
 
 busca.addEventListener("input", () => { void carregar(); });
 todos.addEventListener("change", () => { void carregar(); });

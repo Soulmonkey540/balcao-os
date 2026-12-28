@@ -306,15 +306,18 @@ test("ZIP do empacotador atualiza 1.0.0 → 1.0.2 após a saída do Node com cwd
   // Executar o gerador de release sem tocar em pacotes/ ou no manifesto do projeto real.
   gravar("projeto/package.json", '{"version":"1.0.2","type":"module"}');
   gravar("projeto/package-lock.json", JSON.stringify({ packages: {
-    "node_modules/better-sqlite3": {}, "node_modules/@whiskeysockets/baileys": {}
+    "node_modules/exceljs": {}, "node_modules/better-sqlite3": {}, "node_modules/@whiskeysockets/baileys": {}
   } }));
   gravar("projeto/README.md");
   gravar("projeto/instalar-balcao-os.bat");
   gravar("projeto/dist/main.js");
   gravar("projeto/dist/db/conexao.js", "export function abrirBanco() { return { close() {} }; }");
+  gravar("projeto/node_modules/exceljs/index.js");
   gravar("projeto/node_modules/@whiskeysockets/baileys/index.js");
   gravar("projeto/node_modules/better-sqlite3/build/Release/better_sqlite3.node");
   gravar("projeto/public/index.html");
+  copyFileSync("public/icone.svg", join(projeto, "public/icone.svg"));
+  copyFileSync("public/icone.png", join(projeto, "public/icone.png"));
   gravar("projeto/public/apps/catalogo/index.html");
   gravar("projeto/scripts/preparar.mjs");
   for (const nome of readdirSync("migrations")) gravar("projeto/migrations/" + nome);
@@ -329,6 +332,9 @@ test("ZIP do empacotador atualiza 1.0.0 → 1.0.2 após a saída do Node com cwd
     "scripts/instalar-balcao-os.ps1", "-DestinoTeste", teste, "-PacoteLocal", zip, "-NodeLocal", process.execPath],
     { windowsHide: true, timeout: 30000 });
   assert.ok(existsSync(join(teste, "app/migrations/004_cliente_telefone.sql")));
+  for (const nome of ["public/icone.svg", "public/icone.png", "scripts/balcao.ico"]) {
+    assert.deepEqual(readFileSync(join(teste, "app", nome)), readFileSync(nome));
+  }
   assert.deepEqual(readFileSync(join(teste, "balcao.ico")), readFileSync("scripts/balcao.ico"));
   for (const pasta of ["Desktop", "Programs"]) conferirIcone(teste, pasta);
   const hash = createHash("sha256").update(readFileSync(zip)).digest("hex");
@@ -377,18 +383,21 @@ function conferirIcone(raiz, pasta) {
   `);
 }
 
-test("gerador ICO grava entradas PNG completas", windows, t => {
-  const arquivo = join(instalacaoTemporaria(t), "novo.ico");
-  execFileSync(process.execPath, ["scripts/gerar-icone.mjs", arquivo], { windowsHide: true });
-  const ico = readFileSync(arquivo);
-  assert.equal(ico.toString("hex", 0, 4), "00000100");
-  const n = ico.readUInt16LE(4);
-  assert.ok(n >= 1);
-  let inicio = 6 + n * 16;
-  for (let i = 0; i < n; i++) {
-    assert.equal(ico.readUInt32LE(18 + i * 16), inicio);
-    assert.equal(ico.toString("hex", inicio, inicio + 8), "89504e470d0a1a0a");
-    inicio += ico.readUInt32LE(14 + i * 16);
+test("ícones congelados têm estrutura SVG, PNG RGBA e ICO com 16 camadas", () => {
+  assert.match(readFileSync("public/icone.svg", "utf8"), /<svg\b/);
+  const png = readFileSync("public/icone.png");
+  assert.equal(png.toString("hex", 0, 8), "89504e470d0a1a0a");
+  assert.equal(png.readUInt32BE(16), 2000);
+  assert.equal(png.readUInt32BE(20), 2000);
+  assert.equal(png[24], 8);
+  assert.equal(png[25], 6);
+  assert.equal(png.toString("ascii", -8 + png.length, png.length - 4), "IEND");
+  const ico = readFileSync("scripts/balcao.ico");
+  assert.equal(ico.toString("hex", 0, 6), "000001001000");
+  for (let i = 0; i < 16; i++) {
+    const pos = 6 + i * 16;
+    const inicio = ico.readUInt32LE(pos + 12);
+    const tamanho = ico.readUInt32LE(pos + 8);
+    assert.ok(inicio >= 6 + 16 * 16 && tamanho > 0 && inicio + tamanho <= ico.length);
   }
-  assert.equal(inicio, ico.length);
 });

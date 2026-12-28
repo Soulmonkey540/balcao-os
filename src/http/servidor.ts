@@ -1,3 +1,4 @@
+import { gerarPlanilha, importarPlanilha, mimeExcel } from "../catalogo/planilha.js";
 import { ErroAtualizacao, lerVersaoAtual, verificarAtualizacao, type Atualizador } from "../atualizacao.js";
 import { listarPedidos, detalhe, alteracoes } from "../pedidos/pedidos.js";
 import { comando, corpo, ErroPedido } from "../pedidos/comandos.js";
@@ -161,6 +162,17 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     res.status(202).json({ ticket_id });
     processar();
   });
+  app.post(["/api/configuracoes/sugerir-regras", "/api/configuracao/sugerir-regras"], escrita,
+    async (req: express.Request, res: express.Response) => {
+      const dados: unknown = req.body === undefined ? {} : req.body;
+      if (!dados || typeof dados !== "object" || Array.isArray(dados) ||
+          Object.entries(dados).some(([k, v]) => !["nome_loja", "gemini_chave", "gemini_modelo"].includes(k) || typeof v !== "string")) {
+        res.status(400).json(invalido);
+        return;
+      }
+      if (!ia) throw new ErroGemini(503, "Interpretação indisponível.");
+      res.json(await ia.sugerirRegras(dados));
+    });
   app.post("/api/gemini/teste", escrita, async (req: express.Request, res: express.Response) => {
     const dados: unknown = req.body;
     if (!dados || typeof dados !== "object" || Array.isArray(dados)) {
@@ -225,6 +237,26 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     res.status(nova ? 201 : 200).json(venda);
     if (venda.ticket_id) processar();
   });
+  for (const acao of ["modelo", "exportar"]) {
+    app.get("/api/produtos/" + acao + ".xlsx", async (_req, res) => {
+      const modelo = acao === "modelo";
+      const arquivo = await gerarPlanilha(modelo ? undefined : db);
+      const nome = (modelo ? "modelo-" : "") + "estoque-balcao-os.xlsx";
+      res.set("Content-Disposition", 'attachment; filename="' + nome + '"').type(mimeExcel).send(arquivo);
+    });
+  }
+  app.post("/api/produtos/importar.xlsx", (req, res, next) => {
+    if (req.get("origin") !== "http://" + req.headers.host) {
+      res.status(400).json(invalido);
+      return;
+    }
+    next();
+  }, express.raw({ type: [mimeExcel, "application/octet-stream"], limit: "5mb" }), async (req, res) => {
+    const resultado = await importarPlanilha(db, req.body);
+    const { criados, atualizados } = resultado;
+    if (criados || atualizados) eventos.catalogoAtualizado(criados, atualizados);
+    res.json(resultado);
+  });
   app.get("/api/produtos", (req, res) => {
     res.json(listar(db, req.query.q, req.query.ativos));
   });
@@ -261,6 +293,11 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
   });
   const tratarErro: ErrorRequestHandler = (erro: unknown, _req, res, next) => {
     if (res.headersSent) return next(erro);
+    if (erro && typeof erro === "object" && (("status" in erro && erro.status === 413) ||
+        ("type" in erro && erro.type === "entity.too.large"))) {
+      res.status(413).json({ erro: "arquivo_grande", mensagem: "O arquivo excede o limite de 5 MB." });
+      return;
+    }
     if (erro instanceof ErroPedido || erro instanceof ErroCatalogo || erro instanceof ErroVenda ||
         erro instanceof ErroAtualizacao || erro instanceof ErroGemini) {
       const codigo = erro.status === 409 ? "conflito"

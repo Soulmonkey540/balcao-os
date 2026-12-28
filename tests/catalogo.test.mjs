@@ -129,3 +129,85 @@ test("dois clientes SSE recebem somente mudanças confirmadas e dados mínimos",
     assert.equal(await proximo(), 'event: produto.atualizado\ndata: {"produto_id":1}');
   }
 });
+
+import ExcelJS from "exceljs";
+
+const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+async function planilha(linhas) {
+  const livro = new ExcelJS.Workbook();
+  livro.addWorksheet("Dados").addRows(linhas);
+  return livro.xlsx.writeBuffer();
+}
+
+function importar(origem, body, headers = { origin: origem, "Content-Type": mime }) {
+  return fetch(origem + "/api/produtos/importar.xlsx", { method: "POST", headers, body });
+}
+
+test("modelo XLSX reimportável, SSE de lote e exportação de ativos e inativos", async t => {
+  const { origem, api } = await ambiente(t);
+  async function baixar(acao, nome) {
+    const res = await fetch(origem + "/api/produtos/" + acao + ".xlsx");
+    assert.equal(res.headers.get("content-type"), mime);
+    assert.equal(res.headers.get("content-disposition"), 'attachment; filename="' + nome + '"');
+    const bytes = await res.arrayBuffer();
+    const livro = new ExcelJS.Workbook();
+    await livro.xlsx.load(bytes);
+    const aba = livro.getWorksheet("Estoque");
+    assert.equal(aba.views[0].ySplit, 1);
+    assert.equal(aba.getCell("C2").numFmt, '"R$ "#,##0.00');
+    assert.deepEqual(aba.getRow(1).values.slice(1), ["Código", "Nome", "Preço", "Estoque", "Estoque Mínimo", "Ativo"]);
+    assert.equal(aba.getCell("A1").fill.fgColor.argb, "FF1F6A52");
+    return { bytes, aba };
+  }
+  const { bytes } = await baixar("modelo", "modelo-estoque-balcao-os.xlsx");
+  const fluxo = await fetch(origem + "/api/eventos", { signal: AbortSignal.timeout(6000) });
+  const leitor = fluxo.body.pipeThrough(new TextDecoderStream()).getReader();
+  assert.deepEqual(await (await importar(origem, bytes)).json(),
+    { criados: 2, atualizados: 0, ignorados: 0, total_lidos: 2, erros: [] });
+  let eventos = "";
+  while (!eventos.includes("atualizados")) eventos += (await leitor.read()).value;
+  assert.ok(eventos.includes('event: produto.atualizado\ndata: {"lote":true,"criados":2,"atualizados":0}'));
+  await api("/1", 200, { ativo: false });
+  const { aba } = await baixar("exportar", "estoque-balcao-os.xlsx");
+  assert.deepEqual(aba.getRow(2).values.slice(1), ["A01", "Café Expresso", 6.5, 20, 5, "Não"]);
+  assert.deepEqual(aba.getRow(3).values.slice(1), ["A02", "Pão de Queijo", 5, 30, 10, "Sim"]);
+});
+
+test("XLSX aceita variações e preserva campos, saldos e códigos entre linhas", async t => {
+  const { origem, db } = await ambiente(t);
+  const linhas = [
+    ["Produto", "Valor", "Cod.", "Saldo", "Mínimo", "Situação", "Extra"],
+    ["Café forte", "R$ 14,50", "A", 3, 1, "Não"],
+    ["B", "R$ 1.250,50", "", "", "", "Sim"],
+    ["C", "14,50", "", "", "", 1],
+    ["D", "14.5", "", "", "", 0],
+    [{ richText: [{ text: "E" }] }, 14, "", "", "", true],
+    [{ hyperlink: "https://example.org", text: "F" }, { formula: "2+3", result: 5 }, "", "", "", false],
+    [" cafe   FORTE ", 10, "", 5], [], ["G", 2, "A"], ["", 2], ["H", -1],
+    ["I", 2, "", -1], ["J", 2, "", "", "", "talvez"], ["K", { error: "#N/A" }], ["L\nM", 2]
+  ];
+  const r = await (await importar(origem, await planilha(linhas))).json();
+  assert.deepEqual([r.criados, r.atualizados, r.ignorados, r.total_lidos], [6, 1, 7, 14]);
+  assert.deepEqual(r.erros.map(e => e.linha), [10, 11, 12, 13, 14, 15, 16]);
+  const bytes = await planilha([["Nome", "Preço"], ["Café Forte", "14.50"]]);
+  const atual = await importar(origem, bytes, { origin: origem, "Content-Type": "application/octet-stream" });
+  assert.equal((await atual.json()).atualizados, 1);
+  const itens = db.prepare("SELECT * FROM produtos ORDER BY id").all();
+  assert.deepEqual(itens.map(p => p.preco_centavos), [1450, 125050, 1450, 1450, 1400, 500]);
+  assert.deepEqual(itens.map(p => p.ativo), [0, 1, 1, 0, 1, 0]);
+  assert.deepEqual([itens[0].codigo, itens[0].estoque, itens[0].estoque_minimo], ["A", 5, 1]);
+  assert.deepEqual(db.prepare("SELECT delta FROM movimentos ORDER BY id").pluck().all(), [3, 2]);
+});
+
+test("XLSX rejeita arquivo inválido, origem ausente, cabeçalhos e excesso de linhas ou bytes", async t => {
+  const { origem } = await ambiente(t);
+  for (const bytes of [Buffer.alloc(0), Buffer.from("texto"), Buffer.from("504b0304", "hex"),
+    await planilha([["Produto"]]), await planilha([["Produto", "Valor"], ...Array(5001).fill(["A", 1])])]) {
+    assert.equal((await importar(origem, bytes)).status, 400);
+  }
+  const grande = Buffer.alloc(5 * 1024 * 1024 + 1);
+  assert.equal((await importar(origem, grande, { "Content-Type": mime })).status, 400);
+  const res = await importar(origem, grande);
+  assert.equal(res.status, 413);
+  assert.deepEqual(await res.json(), { erro: "arquivo_grande", mensagem: "O arquivo excede o limite de 5 MB." });
+});

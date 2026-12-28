@@ -2,27 +2,20 @@ import { avisar, eventos, fetchJson, mostrarTela, registrarLog } from "./api.js"
 import { abrirConfiguracao } from "./configuracoes.js";
 import { estados } from "./impressao.js";
 
-const conectar = document.querySelector("#conectar");
 const bvConectar = document.querySelector("#bvConectarWa");
 const cfgWaConectar = document.querySelector("#cfgWaConectar");
 const pausa = document.querySelector("#pausa");
-const connPausa = document.querySelector("#connPausa");
 const cfgWaPausa = document.querySelector("#cfgWaPausa");
-const desconectar = document.querySelector("#connDesconectar");
 const cfgWaDesconectar = document.querySelector("#cfgWaDesconectar");
-const cfgWaDiag = document.querySelector("#cfgWaDiag");
-const aviso = document.querySelector("#aviso-leitura");
 const cfgWaAviso = document.querySelector("#cfgWaAviso");
 const bvAviso = document.querySelector("#bvErro");
-const figura = document.querySelector("#pareamento");
-const imagem = figura.querySelector("img");
 const cfgWaFigura = document.querySelector("#cfgWaPareamento");
 const cfgWaImagem = document.querySelector("#cfgWaQrImg");
 const bvFigura = document.querySelector("#bvPareamento");
 const bvImagem = document.querySelector("#bvQrImg");
-const btnConnTestGemini = document.querySelector("#btnConnTestGemini");
-const avisoGeminiConn = document.querySelector("#aviso-gemini-conn");
 const sbWaBtn = document.querySelector("#sbWaBtn");
+const sbGeminiBtn = document.querySelector("#sbGeminiBtn");
+const sbPrinterBtn = document.querySelector("#sbPrinterBtn");
 const sbVersion = document.querySelector("#sbVersion");
 const updAtual = document.querySelector("#updAtual");
 
@@ -77,13 +70,12 @@ function rotuloEstadoWhatsapp(whatsapp, emPausa) {
 function sincronizarBotoesWhatsapp(whatsapp) {
   const rotuloPausa = pausada ? "Retomar Leitura" : "Pausar Leitura";
   pausa.textContent = rotuloPausa;
-  connPausa.textContent = rotuloPausa;
   if (cfgWaPausa) cfgWaPausa.textContent = rotuloPausa;
-  pausa.disabled = connPausa.disabled = ocupado;
+  pausa.disabled = ocupado;
   if (cfgWaPausa) cfgWaPausa.disabled = ocupado;
 
   const podeConectar = !ocupado && ["desconectado", "falha", "reconectando"].includes(whatsapp.estado);
-  conectar.disabled = bvConectar.disabled = !podeConectar;
+  bvConectar.disabled = !podeConectar;
   if (cfgWaConectar) {
     cfgWaConectar.disabled = !podeConectar;
     cfgWaConectar.textContent = whatsapp.estado === "conectando" ? "Conectando…" :
@@ -94,43 +86,39 @@ function sincronizarBotoesWhatsapp(whatsapp) {
   }
 
   const podeDesconectar = !ocupado && ["conectado", "pareamento", "conectando", "reconectando"].includes(whatsapp.estado);
-  if (desconectar) desconectar.disabled = !podeDesconectar;
   if (cfgWaDesconectar) cfgWaDesconectar.disabled = !podeDesconectar;
 }
 
 function indisponivel() {
   versao++;
-  figura.hidden = true;
-  imagem.removeAttribute("src");
   if (cfgWaFigura) cfgWaFigura.hidden = true;
   cfgWaImagem?.removeAttribute("src");
   bvFigura.hidden = true;
   bvImagem.removeAttribute("src");
-  conectar.disabled = bvConectar.disabled = pausa.disabled = connPausa.disabled = true;
+  bvConectar.disabled = pausa.disabled = true;
   if (cfgWaConectar) cfgWaConectar.disabled = true;
   if (cfgWaPausa) cfgWaPausa.disabled = true;
   if (cfgWaDesconectar) cfgWaDesconectar.disabled = true;
-  if (desconectar) desconectar.disabled = true;
-  document.querySelector("#whatsapp").textContent = "Sem conexão local";
   document.querySelector("#cfgWaEstado").textContent = "Sem conexão local";
   document.querySelector("#cfgWaMensagem").textContent = "Servidor local indisponível";
   document.querySelector("#cfgWaNumero").textContent = "—";
   document.querySelector("#cfgWaLeitura").textContent = "Offline";
-  document.querySelector("#gemini").textContent = "Sem conexão local";
-  document.querySelector("#impressora").textContent = "Sem conexão local";
+  document.querySelector("#cfgGeminiEstado").textContent = "Sem conexão local";
+  document.querySelector("#cfgPrinterEstado").textContent = "Sem conexão local";
   document.querySelector("#sbWaText").textContent = "WhatsApp: Sem conexão";
   if (sbWaBtn) sbWaBtn.title = "Sem conexão local. Clique para abrir Configurações de WhatsApp.";
   document.querySelector("#sbGeminiText").textContent = "IA Gemini: Sem conexão";
+  if (sbGeminiBtn) sbGeminiBtn.title = "Sem conexão local. Clique para abrir Configurações de IA (Gemini).";
   document.querySelector("#sbPrinterText").textContent = "Impressora: Sem conexão";
+  if (sbPrinterBtn) sbPrinterBtn.title = "Sem conexão local. Clique para abrir Configurações de Impressora.";
   document.querySelector("#sbPassiveText").textContent = "Servidor offline";
   document.querySelector("#bvWaStatus").textContent = "Sem conexão local";
   aplicarDot(document.querySelector("#sbWaDot"), "danger");
   aplicarDot(document.querySelector("#sbGeminiDot"), "danger");
   aplicarDot(document.querySelector("#sbPrinterDot"), "danger");
-  aplicarDot(document.querySelector("#connWaDot"), "danger");
   aplicarDot(document.querySelector("#cfgWaDot"), "danger");
-  aplicarDot(document.querySelector("#connGeminiDot"), "danger");
-  aplicarDot(document.querySelector("#connPrinterDot"), "danger");
+  aplicarDot(document.querySelector("#cfgGeminiDot"), "danger");
+  aplicarDot(document.querySelector("#cfgPrinterDot"), "danger");
   aplicarDot(document.querySelector("#bvWaDot"), "danger");
 }
 
@@ -141,10 +129,10 @@ async function atualizarConfigInfo() {
     const nome = cfg.nome_loja || "BalcãoOS";
     document.querySelector("#topStoreName").textContent = nome;
     const modelo = cfg.gemini_modelo || "Desativado";
-    document.querySelector("#connGeminiInfo").textContent =
+    document.querySelector("#cfgGeminiInfo").textContent =
       "Modelo: " + modelo + " | Debounce: " + cfg.debounce_s + "s";
     const destino = cfg.transporte === "simulador" ? "Simulador local" : (cfg.destino || "Não configurado");
-    document.querySelector("#connPrinterInfo").textContent =
+    document.querySelector("#cfgPrinterInfo").textContent =
       "Transporte: " + cfg.transporte.toUpperCase() + " · " + larguraAtual + "mm · " + destino;
   } catch {
     // Mantém valores anteriores.
@@ -169,7 +157,6 @@ async function atualizar() {
     const waCurto = rotuloEstadoWhatsapp(whatsapp, pausada);
     const waConta = formatarContaWhatsapp(whatsapp);
     const waNivel = nivelWhatsapp(whatsapp.estado, pausada);
-    document.querySelector("#whatsapp").textContent = waTexto;
     document.querySelector("#cfgWaEstado").textContent = rotuloEstadoWhatsapp(whatsapp, false);
     document.querySelector("#cfgWaMensagem").textContent = waTexto;
     document.querySelector("#cfgWaNumero").textContent = waConta;
@@ -181,40 +168,43 @@ async function atualizar() {
     }
     document.querySelector("#sbPassiveText").textContent = pausada ? "Leitura passiva: Pausada" : "Leitura passiva: Ativa";
     aplicarDot(document.querySelector("#sbWaDot"), waNivel);
-    aplicarDot(document.querySelector("#connWaDot"), waNivel);
     aplicarDot(document.querySelector("#cfgWaDot"), waNivel);
     aplicarDot(document.querySelector("#bvWaDot"), waNivel);
 
     const gemNivel = nivelGemini(gemini.estado);
-    document.querySelector("#gemini").textContent = gemini.mensagem;
-    document.querySelector("#sbGeminiText").textContent = "IA Gemini: " + (
-      gemini.estado === "pronto" ? "Ativa" :
+    const gemCurto = gemini.estado === "pronto" ? "Ativa" :
       gemini.estado === "analisando" ? "Analisando" :
       gemini.estado === "espera" ? "Aguardando" :
       gemini.estado === "revisao" ? "Revisão" :
-      "Inativa"
-    );
+      "Inativa";
+    document.querySelector("#cfgGeminiEstado").textContent = gemini.mensagem;
+    document.querySelector("#sbGeminiText").textContent = "IA Gemini: " + gemCurto;
+    if (sbGeminiBtn) {
+      sbGeminiBtn.title = "IA Gemini: " + gemCurto + " · " + gemini.mensagem + " (clique para configurar)";
+    }
     aplicarDot(document.querySelector("#sbGeminiDot"), gemNivel);
-    aplicarDot(document.querySelector("#connGeminiDot"), gemNivel);
+    aplicarDot(document.querySelector("#cfgGeminiDot"), gemNivel);
 
     const impEstado = estados[impressora.estado] ?? impressora.estado;
     const impNivel = nivelImpressora(impressora.estado);
-    document.querySelector("#impressora").textContent = [
+    const impResumo = [
       impressora.transporte.toUpperCase(),
       impEstado,
       impressora.erro
     ].filter(Boolean).join(" · ");
+    document.querySelector("#cfgPrinterEstado").textContent = impResumo;
     document.querySelector("#sbPrinterText").textContent =
       "Impressora: " + larguraAtual + "mm (" + impressora.transporte.toUpperCase() + ")";
+    if (sbPrinterBtn) {
+      sbPrinterBtn.title = "Impressora: " + impResumo + " (clique para configurar)";
+    }
     aplicarDot(document.querySelector("#sbPrinterDot"), impNivel);
-    aplicarDot(document.querySelector("#connPrinterDot"), impNivel);
+    aplicarDot(document.querySelector("#cfgPrinterDot"), impNivel);
 
     sincronizarBotoesWhatsapp(whatsapp);
 
     if (whatsapp.qr) {
       const qrUrl = "/api/whatsapp/qr?t=" + Date.now();
-      figura.hidden = false;
-      imagem.src = qrUrl;
       if (cfgWaFigura && cfgWaImagem) {
         cfgWaFigura.hidden = false;
         cfgWaImagem.src = qrUrl;
@@ -222,8 +212,6 @@ async function atualizar() {
       bvFigura.hidden = false;
       bvImagem.src = qrUrl;
     } else {
-      figura.hidden = true;
-      imagem.removeAttribute("src");
       if (cfgWaFigura) cfgWaFigura.hidden = true;
       cfgWaImagem?.removeAttribute("src");
       bvFigura.hidden = true;
@@ -249,13 +237,12 @@ function avisoVisivelAtual() {
   return null;
 }
 
-async function executarWhatsapp(rota, method, dados, acaoLog, destinoAviso = aviso) {
+async function executarWhatsapp(rota, method, dados, acaoLog, destinoAviso = cfgWaAviso) {
   ocupado = true;
-  conectar.disabled = bvConectar.disabled = pausa.disabled = connPausa.disabled = true;
+  bvConectar.disabled = pausa.disabled = true;
   if (cfgWaConectar) cfgWaConectar.disabled = true;
   if (cfgWaPausa) cfgWaPausa.disabled = true;
   if (cfgWaDesconectar) cfgWaDesconectar.disabled = true;
-  if (desconectar) desconectar.disabled = true;
   avisar(destinoAviso, "");
   try {
     await fetchJson("whatsapp/" + rota, {
@@ -268,9 +255,9 @@ async function executarWhatsapp(rota, method, dados, acaoLog, destinoAviso = avi
     const msg = "Ação sem confirmação. Confira o estado da leitura.";
     avisar(destinoAviso, msg, "error");
     registrarLog("WARN", "Falha na ação do WhatsApp (" + rota + ").");
-    const emConexoes = !document.querySelector("#screen-conexoes")?.hidden;
-    const emConfig = !document.querySelector("#screen-config")?.hidden;
-    if ((destinoAviso === aviso && !emConexoes) || (destinoAviso === cfgWaAviso && !emConfig)) {
+    const emWaConfig = !document.querySelector("#screen-config")?.hidden &&
+      !document.querySelector('[data-cfg-section="whatsapp"]')?.hidden;
+    if (destinoAviso === cfgWaAviso && !emWaConfig) {
       const visivel = avisoVisivelAtual();
       if (visivel) avisar(visivel, msg, "error");
     }
@@ -285,9 +272,6 @@ function confirmarDesconexao(destinoAviso) {
   void executarWhatsapp("desconectar", "POST", {}, "Sessão do WhatsApp desconectada.", destinoAviso);
 }
 
-conectar.addEventListener("click", () => {
-  void executarWhatsapp("conectar", "POST", {}, "Pareamento QR solicitado.");
-});
 cfgWaConectar?.addEventListener("click", () => {
   void executarWhatsapp("conectar", "POST", {}, "Pareamento QR solicitado (configurações).", cfgWaAviso);
 });
@@ -298,36 +282,11 @@ pausa.addEventListener("click", () => {
   const proxima = !pausada;
   void executarWhatsapp("pausa", "PUT", { pausada: proxima }, proxima ? "Leitura passiva pausada." : "Leitura passiva retomada.");
 });
-connPausa.addEventListener("click", () => {
-  const proxima = !pausada;
-  void executarWhatsapp("pausa", "PUT", { pausada: proxima }, proxima ? "Leitura passiva pausada." : "Leitura passiva retomada.");
-});
 cfgWaPausa?.addEventListener("click", () => {
   const proxima = !pausada;
   void executarWhatsapp("pausa", "PUT", { pausada: proxima }, proxima ? "Leitura passiva pausada." : "Leitura passiva retomada.", cfgWaAviso);
 });
-desconectar?.addEventListener("click", () => confirmarDesconexao(aviso));
 cfgWaDesconectar?.addEventListener("click", () => confirmarDesconexao(cfgWaAviso));
-cfgWaDiag?.addEventListener("click", () => mostrarTela("conexoes"));
-
-btnConnTestGemini.addEventListener("click", async () => {
-  btnConnTestGemini.disabled = true;
-  avisar(avisoGeminiConn, "Testando conexão com o Gemini…");
-  try {
-    const res = await fetchJson("gemini/teste", {
-      method: "POST",
-      body: {},
-      signal: AbortSignal.timeout(25000)
-    });
-    avisar(avisoGeminiConn, "Chave válida · " + res.modelo + " (" + res.latencia_ms + " ms).");
-    registrarLog("INFO", "Teste Gemini OK (" + res.modelo + ", " + res.latencia_ms + "ms).");
-  } catch (erro) {
-    avisar(avisoGeminiConn, erro.message || "Falha ao testar a chave do Gemini.", "error");
-    registrarLog("WARN", "Teste Gemini falhou.");
-  } finally {
-    btnConnTestGemini.disabled = false;
-  }
-});
 
 for (const btn of document.querySelectorAll(".nav-tab[data-tab]")) {
   btn.addEventListener("click", () => {
@@ -340,16 +299,6 @@ for (const btn of document.querySelectorAll("[data-open-cfg]")) {
     abrirConfiguracao(btn.dataset.openCfg || "geral");
   });
 }
-
-for (const btn of document.querySelectorAll("[data-open-conn]")) {
-  btn.addEventListener("click", () => {
-    mostrarTela("conexoes");
-  });
-}
-
-document.querySelector("#btnCloseConexoes").addEventListener("click", () => {
-  mostrarTela("pedidos");
-});
 
 function lerPayload(evento) {
   try {

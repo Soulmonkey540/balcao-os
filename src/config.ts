@@ -5,6 +5,18 @@ import { textoSeguro } from "./impressao/escpos.js";
 import { isIPv4 } from "node:net";
 import type Database from "better-sqlite3";
 
+export const MOLDE_REGRAS_PADRAO = `Formas de pagamento:
+[Informe os meios aceitos e as condições de troco.]
+
+Entrega e retirada:
+[Confirme áreas atendidas, taxas, prazos e horários de retirada.]
+
+Adicionais:
+[Liste opções, valores e limites por item.]
+
+Itens avulsos e observações:
+[Descreva itens fora do catálogo e combinações que exigem confirmação.]`;
+
 const opcoes = (...valores: unknown[]) => (valor: unknown) => valores.includes(valor);
 const texto = (valor: unknown): valor is string =>
   typeof valor === "string" && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(valor);
@@ -74,6 +86,8 @@ export function lerConfiguracao(db: Database.Database): Record<string, unknown> 
   if (!linha) throw new Error("Configuração ausente.");
   return {
     ...linha,
+    molde_regras_padrao: MOLDE_REGRAS_PADRAO,
+    cardapio_regras: String(linha.cardapio_regras ?? "").trim() ? linha.cardapio_regras : MOLDE_REGRAS_PADRAO,
     chave_configurada: Boolean(linha.chave_configurada),
     onboarding_concluido: Boolean(linha.onboarding_concluido)
   };

@@ -21,7 +21,7 @@ const titulo = document.querySelector("#inspectorTitle");
 const bobina = document.querySelector("#inspectorBobina");
 const botaoTeste = document.querySelector("#teste");
 const avisoTeste = document.querySelector("#aviso-teste");
-const previaTeste = document.querySelector("#connTicketPreview");
+const previaTeste = document.querySelector("#cfgTicketPreview");
 
 const chaves = new Map();
 let versao = 0;
@@ -68,7 +68,7 @@ export function comandos(destino, ticket, mensagem, aoAtualizar) {
     controle.type = "button";
     controle.className = "btn btn-xs" + (primario ? " btn-primary" : "");
     controle.textContent = rotulo;
-    controle.onclick = async () => {
+    controle.addEventListener("click", async () => {
       controle.disabled = true;
       try {
         const corpo = { ...dados };
@@ -106,7 +106,7 @@ export function comandos(destino, ticket, mensagem, aoAtualizar) {
       } finally {
         controle.disabled = false;
       }
-    };
+    });
     destino.append(controle);
   }
   if (ticket.estado === "aguarda_aprovacao") botaoAcao("Aprovar e imprimir", "aprovar", {}, true);
@@ -159,9 +159,13 @@ export async function carregarLista(selecionado, notificar = false) {
     if (atual !== versao) return null;
     exibirDetalhe(ticket, notificar);
     const ultimoTeste = tickets.find(t => t.tipo === "teste");
-    if (previaTeste && ultimoTeste) {
-      const detTeste = ultimoTeste.id === ticket.id ? ticket : await fetchJson("tickets/" + ultimoTeste.id);
-      if (atual === versao) renderizarPrevia(previaTeste, detTeste);
+    if (previaTeste) {
+      if (ultimoTeste) {
+        const detTeste = ultimoTeste.id === ticket.id ? ticket : await fetchJson("tickets/" + ultimoTeste.id);
+        if (atual === versao) renderizarPrevia(previaTeste, detTeste);
+      } else {
+        previaTeste.replaceChildren();
+      }
     }
     return ticket;
   } catch {
