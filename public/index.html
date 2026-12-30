@@ -372,7 +372,7 @@
                       <strong id="cfgGeminiEstado">Consultando…</strong>
                     </div>
                   </div>
-                  <div class="mono text-muted text-sm" id="cfgGeminiInfo">Modelo: — | Debounce: —</div>
+                  <div class="mono text-muted text-sm" id="cfgGeminiInfo">Modelo: — | Debounce: — | Rigor: —</div>
                   <div class="field">
                     <label for="cfgGeminiChave">Chave API Gemini (da loja)</label>
                     <input type="password" class="input mono" id="cfgGeminiChave" name="gemini_chave" autocomplete="new-password" placeholder="Cole a chave da API do Google AI Studio">
@@ -392,6 +392,15 @@
                     <option value="gemini-2.5-flash"></option>
                   </datalist>
                   <span class="text-muted text-xs">Padrão para novas instalações e testes com campo vazio — gemini-3.5-flash-lite. Salvar em branco desativa a análise.</span>
+                </div>
+                <div class="field">
+                  <label for="cfgIaNivelRigor">Nível de rigor da IA</label>
+                  <select class="select" id="cfgIaNivelRigor" name="ia_nivel_rigor">
+                    <option value="muito_liberal">Muito liberal — registra ao mencionar itens ou intenção de pedido</option>
+                    <option value="equilibrado" selected>Equilibrado (Padrão) — itens claros + resposta positiva curta do atendente</option>
+                    <option value="rigoroso">Rigoroso — somente com confirmação explícita do atendente</option>
+                  </select>
+                  <span class="text-muted text-xs" id="cfgIaRigorDesc"></span>
                 </div>
                 <div class="field">
                   <label for="cfgCardapio">Regras da Loja, Adicionais e Avulsos</label>
@@ -503,6 +512,67 @@
                     <label for="cfgTimeout">Inatividade (h · 2–4)</label>
                     <input type="number" class="input mono" id="cfgTimeout" name="timeout_h" min="2" max="4" step="1" required>
                   </div>
+                </div>
+                <div class="wa-card" id="cfgLimpezaCard">
+                  <strong class="cfg-subtitle">Limpeza de pedidos antigos</strong>
+                  <div class="field">
+                    <label for="cfgLimpezaAutoSelect">Limpeza automática</label>
+                    <div class="row-wrap">
+                      <select class="select cfg-max-md" id="cfgLimpezaAutoSelect">
+                        <option value="0">Desativada (padrão)</option>
+                        <option value="7">Mais antigos que 7 dias</option>
+                        <option value="15">Mais antigos que 15 dias</option>
+                        <option value="30">Mais antigos que 30 dias</option>
+                        <option value="60">Mais antigos que 60 dias</option>
+                        <option value="90">Mais antigos que 90 dias</option>
+                        <option value="custom">Personalizado</option>
+                      </select>
+                      <div class="row-inline" id="cfgLimpezaAutoCustomWrap" hidden>
+                        <input type="number" class="input mono cfg-max-sm" id="cfgLimpezaAutoDias" name="limpeza_pedidos_dias" min="0" max="3650" step="1" value="0" required hidden aria-label="Dias para limpeza automática">
+                        <span class="text-muted text-sm">dias</span>
+                      </div>
+                    </div>
+                    <span class="text-muted text-xs">Salva pelo botão Salvar Configurações. Executa na inicialização e em rotina periódica, sempre preservando pedidos em aguarda_aprovacao e 100% do histórico de vendas e itens_venda.</span>
+                  </div>
+
+                  <div class="cfg-divider"></div>
+
+                  <div class="field">
+                    <label for="cfgLimpezaManualCriterio">Limpeza manual</label>
+                    <div class="row-wrap">
+                      <select class="select cfg-max-md" id="cfgLimpezaManualCriterio">
+                        <option value="7">Mais antigos que 7 dias</option>
+                        <option value="15">Mais antigos que 15 dias</option>
+                        <option value="30" selected>Mais antigos que 30 dias</option>
+                        <option value="60">Mais antigos que 60 dias</option>
+                        <option value="90">Mais antigos que 90 dias</option>
+                        <option value="custom">Dias personalizados</option>
+                        <option value="concluidos">Concluídos / impressos</option>
+                      </select>
+                      <div class="row-inline" id="cfgLimpezaManualCustomWrap" hidden>
+                        <input type="number" class="input mono cfg-max-sm" id="cfgLimpezaManualDias" min="1" max="3650" step="1" value="30" disabled hidden aria-label="Dias personalizados para limpeza manual">
+                        <span class="text-muted text-sm">dias</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <label class="check-label" id="cfgLimpezaIncluirAprovacaoWrap">
+                    <input type="checkbox" id="cfgLimpezaIncluirAprovacao"> Incluir pedidos aguardando aprovação
+                  </label>
+
+                  <div class="row-wrap">
+                    <button type="button" class="btn btn-xs" id="btnLimpezaPrevia">Verificar pedidos elegíveis</button>
+                    <button type="button" class="btn btn-xs btn-danger" id="btnLimpezaExecutar" hidden>Limpar pedidos antigos agora</button>
+                    <button type="button" class="btn btn-xs" id="btnLimpezaCancelar" hidden>Cancelar</button>
+                  </div>
+
+                  <div class="cfg-cleanup-preview" id="cfgLimpezaPreviaBox" hidden>
+                    <strong class="cfg-subtitle" id="cfgLimpezaPreviaTitulo">Prévia da limpeza</strong>
+                    <div class="cfg-cleanup-grid" id="cfgLimpezaPreviaResumo"></div>
+                    <p class="text-muted text-xs" id="cfgLimpezaPreviaNota"></p>
+                  </div>
+
+                  <p id="cfgLimpezaStatus" class="inline-notice" role="status"></p>
                 </div>
                 <div class="privacy-box">
                   Dados persistidos exclusivamente em <span class="mono">./data/balcao.db</span>. Atualizações do software não sobrescrevem configurações nem histórico.

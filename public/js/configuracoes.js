@@ -13,6 +13,32 @@ const cfgGeminiTestStatus = document.querySelector("#cfgGeminiTestStatus");
 const btnCfgGerarRegrasIa = document.querySelector("#btnCfgGerarRegrasIa");
 const btnCfgRestaurarMolde = document.querySelector("#btnCfgRestaurarMolde");
 const cfgRegrasStatus = document.querySelector("#cfgRegrasStatus");
+const cfgIaNivelRigor = document.querySelector("#cfgIaNivelRigor");
+const cfgIaRigorDesc = document.querySelector("#cfgIaRigorDesc");
+
+const cfgLimpezaAutoSelect = document.querySelector("#cfgLimpezaAutoSelect");
+const cfgLimpezaAutoCustomWrap = document.querySelector("#cfgLimpezaAutoCustomWrap");
+const cfgLimpezaAutoDias = document.querySelector("#cfgLimpezaAutoDias");
+const cfgLimpezaManualCriterio = document.querySelector("#cfgLimpezaManualCriterio");
+const cfgLimpezaManualCustomWrap = document.querySelector("#cfgLimpezaManualCustomWrap");
+const cfgLimpezaManualDias = document.querySelector("#cfgLimpezaManualDias");
+const cfgLimpezaIncluirAprovacaoWrap = document.querySelector("#cfgLimpezaIncluirAprovacaoWrap");
+const cfgLimpezaIncluirAprovacao = document.querySelector("#cfgLimpezaIncluirAprovacao");
+const btnLimpezaPrevia = document.querySelector("#btnLimpezaPrevia");
+const btnLimpezaExecutar = document.querySelector("#btnLimpezaExecutar");
+const btnLimpezaCancelar = document.querySelector("#btnLimpezaCancelar");
+const cfgLimpezaPreviaBox = document.querySelector("#cfgLimpezaPreviaBox");
+const cfgLimpezaPreviaTitulo = document.querySelector("#cfgLimpezaPreviaTitulo");
+const cfgLimpezaPreviaResumo = document.querySelector("#cfgLimpezaPreviaResumo");
+const cfgLimpezaPreviaNota = document.querySelector("#cfgLimpezaPreviaNota");
+const cfgLimpezaStatus = document.querySelector("#cfgLimpezaStatus");
+
+const PRESETS_LIMPEZA_AUTO = new Set([0, 7, 15, 30, 60, 90]);
+const DESCRICOES_RIGOR_IA = {
+  muito_liberal: "Registra o pedido assim que o cliente mencionar itens ou demonstrar intenção clara de pedido, mesmo antes de confirmação formal do atendente. Útil para agilizar a fila com aprovação manual no balcão.",
+  equilibrado: "Padrão recomendado: exige itens claros na conversa acompanhados de uma resposta positiva curta do atendente (ex.: \"ok\", \"anotado\", \"beleza\", \"já separo\").",
+  rigoroso: "Registra o pedido somente quando o atendente confirmar explicitamente o fechamento do pedido na conversa. Reduz falsos positivos em atendimentos consultivos."
+};
 
 const btnCheckUpdate = document.querySelector("#btnCheckUpdate");
 const btnApplyUpdate = document.querySelector("#btnApplyUpdate");
@@ -44,6 +70,163 @@ let infoAtualizacao = null;
 let chaveTesteBv = null;
 let onboardingCarregado = false;
 let carregada = false;
+let previaLimpeza = null;
+let versaoPreviaLimpeza = 0;
+let limpezaEmAndamento = false;
+
+function normalizarNivelRigor(valor) {
+  return Object.prototype.hasOwnProperty.call(DESCRICOES_RIGOR_IA, valor) ? valor : "equilibrado";
+}
+
+function atualizarDescricaoRigor() {
+  if (!cfgIaNivelRigor || !cfgIaRigorDesc) return;
+  const nivel = normalizarNivelRigor(cfgIaNivelRigor.value);
+  cfgIaRigorDesc.textContent = DESCRICOES_RIGOR_IA[nivel];
+}
+
+function normalizarDiasLimpezaAuto(valor) {
+  const num = Number(valor);
+  if (!Number.isInteger(num) || num < 0 || num > 3650) return 0;
+  return num;
+}
+
+function atualizarVisibilidadeLimpezaAuto(ehCustom) {
+  if (cfgLimpezaAutoCustomWrap) cfgLimpezaAutoCustomWrap.hidden = !ehCustom;
+  if (cfgLimpezaAutoDias) cfgLimpezaAutoDias.hidden = !ehCustom;
+}
+
+function sincronizarLimpezaAutoNaTela(dias) {
+  const normalizado = normalizarDiasLimpezaAuto(dias);
+  if (cfgLimpezaAutoDias) cfgLimpezaAutoDias.value = String(normalizado);
+  const ehPreset = PRESETS_LIMPEZA_AUTO.has(normalizado);
+  if (cfgLimpezaAutoSelect) cfgLimpezaAutoSelect.value = ehPreset ? String(normalizado) : "custom";
+  atualizarVisibilidadeLimpezaAuto(!ehPreset);
+}
+
+function lerDiasLimpezaAutoFormulario() {
+  if (!cfgLimpezaAutoDias) return 0;
+  const bruto = cfgLimpezaAutoDias.value.trim();
+  if (bruto === "") return NaN;
+  return Number(bruto);
+}
+
+function limparPreviaLimpeza() {
+  versaoPreviaLimpeza++;
+  previaLimpeza = null;
+  if (cfgLimpezaPreviaBox) cfgLimpezaPreviaBox.hidden = true;
+  cfgLimpezaPreviaResumo?.replaceChildren();
+  if (cfgLimpezaPreviaNota) cfgLimpezaPreviaNota.textContent = "";
+  if (btnLimpezaExecutar) btnLimpezaExecutar.hidden = true;
+  if (btnLimpezaCancelar) btnLimpezaCancelar.hidden = true;
+}
+
+function sincronizarControlesLimpezaManual() {
+  if (!cfgLimpezaManualCriterio) return;
+  const valor = cfgLimpezaManualCriterio.value;
+  const ehCustom = valor === "custom";
+  const ehConcluidos = valor === "concluidos";
+  if (cfgLimpezaManualCustomWrap) cfgLimpezaManualCustomWrap.hidden = !ehCustom;
+  if (cfgLimpezaManualDias) {
+    cfgLimpezaManualDias.hidden = !ehCustom;
+    cfgLimpezaManualDias.disabled = !ehCustom;
+  }
+  if (cfgLimpezaIncluirAprovacaoWrap) cfgLimpezaIncluirAprovacaoWrap.hidden = ehConcluidos;
+  if (cfgLimpezaIncluirAprovacao) {
+    cfgLimpezaIncluirAprovacao.disabled = ehConcluidos;
+    if (ehConcluidos) cfgLimpezaIncluirAprovacao.checked = false;
+  }
+}
+
+function lerCriterioLimpezaManual() {
+  const criterio = cfgLimpezaManualCriterio?.value || "30";
+  if (criterio === "concluidos") {
+    return { modo: "concluidos", incluir_aguarda_aprovacao: false };
+  }
+  const diasBruto = criterio === "custom" ? cfgLimpezaManualDias?.value?.trim() : criterio;
+  const dias = diasBruto === "" ? NaN : Number(diasBruto);
+  if (!Number.isInteger(dias) || dias < 1 || dias > 3650) {
+    return null;
+  }
+  return {
+    modo: "dias",
+    dias,
+    incluir_aguarda_aprovacao: Boolean(cfgLimpezaIncluirAprovacao?.checked)
+  };
+}
+
+function criarStatLimpeza(rotulo, valor, classeValor = "") {
+  const item = document.createElement("div");
+  item.className = "cfg-cleanup-stat";
+  const labelEl = document.createElement("span");
+  labelEl.className = "kpi-label";
+  labelEl.textContent = rotulo;
+  const valEl = document.createElement("span");
+  valEl.className = "cfg-cleanup-stat-val" + (classeValor ? " " + classeValor : "");
+  valEl.textContent = valor;
+  item.append(labelEl, valEl);
+  return item;
+}
+
+function renderizarPreviaLimpeza(criterio, dados) {
+  if (!cfgLimpezaPreviaBox || !cfgLimpezaPreviaResumo) return;
+  const totalPedidos = Number(dados?.total_pedidos ?? 0);
+  const tickets = Number(dados?.tickets_afetados ?? 0);
+  const alteracoes = Number(dados?.alteracoes_afetadas ?? 0);
+  const vendasDesv = Number(dados?.vendas_desvinculadas ?? 0);
+  const protegidos = Number(dados?.aguarda_aprovacao_ignorados ?? 0);
+
+  if (cfgLimpezaPreviaTitulo) {
+    cfgLimpezaPreviaTitulo.textContent = criterio.modo === "concluidos"
+      ? "Prévia · Pedidos concluídos / impressos"
+      : "Prévia · Pedidos com mais de " + criterio.dias + " dia" + (criterio.dias === 1 ? "" : "s");
+  }
+
+  cfgLimpezaPreviaResumo.replaceChildren(
+    criarStatLimpeza(
+      "Pedidos a remover",
+      String(totalPedidos),
+      totalPedidos > 0 ? "is-danger" : ""
+    ),
+    criarStatLimpeza(
+      "Tickets e alterações vinculados",
+      tickets + " ticket" + (tickets === 1 ? "" : "s") + " · " + alteracoes + " alt."
+    ),
+    criarStatLimpeza(
+      "Vendas preservadas (desvinculadas)",
+      String(vendasDesv),
+      "is-ok"
+    ),
+    criarStatLimpeza(
+      "Aguardando aprovação protegidos",
+      String(protegidos)
+    )
+  );
+
+  if (cfgLimpezaPreviaNota) {
+    if (totalPedidos > 0) {
+      cfgLimpezaPreviaNota.textContent =
+        "Ao confirmar, " + totalPedidos + " pedido(s), " + tickets + " ticket(s) e " + alteracoes +
+        " alteração(ões) vinculados serão removidos. O histórico de vendas e itens_venda fica 100% preservado" +
+        (vendasDesv > 0 ? " (" + vendasDesv + " venda(s) mantida(s) desvinculada(s))." : ".") +
+        (protegidos > 0 ? " " + protegidos + " pedido(s) em aguarda_aprovacao permanecerão protegidos." : "");
+    } else {
+      cfgLimpezaPreviaNota.textContent =
+        "Nenhum pedido elegível encontrado para este critério." +
+        (protegidos > 0 ? " " + protegidos + " pedido(s) em aguarda_aprovacao foram protegidos." : "");
+    }
+  }
+
+  cfgLimpezaPreviaBox.hidden = false;
+  if (btnLimpezaCancelar) btnLimpezaCancelar.hidden = false;
+  if (btnLimpezaExecutar) {
+    btnLimpezaExecutar.hidden = totalPedidos <= 0;
+    if (totalPedidos > 0) {
+      btnLimpezaExecutar.textContent = totalPedidos === 1
+        ? "Limpar 1 pedido antigo agora"
+        : "Limpar " + totalPedidos + " pedidos antigos agora";
+    }
+  }
+}
 
 function ativarCategoria(cat) {
   for (const btn of document.querySelectorAll("[data-cfg-cat]")) {
@@ -89,8 +272,10 @@ function valoresFormulario() {
     contexto_limite: Number(campos.contexto_limite.value),
     timeout_h: Number(campos.timeout_h.value),
     gemini_modelo: campos.gemini_modelo.value.trim(),
+    ia_nivel_rigor: normalizarNivelRigor(campos.ia_nivel_rigor?.value),
     cardapio_regras: campos.cardapio_regras.value,
-    incluir_catalogo: Number(campos.incluir_catalogo.checked)
+    incluir_catalogo: Number(campos.incluir_catalogo.checked),
+    limpeza_pedidos_dias: lerDiasLimpezaAutoFormulario()
   };
   const chave = campos.gemini_chave.value.trim();
   if (chave) dados.gemini_chave = chave;
@@ -109,7 +294,13 @@ function sincronizarBotaoSalvar() {
 }
 
 function aplicarNaTela(cfg) {
-  anterior = cfg;
+  const rigor = normalizarNivelRigor(cfg.ia_nivel_rigor);
+  const diasAuto = normalizarDiasLimpezaAuto(cfg.limpeza_pedidos_dias);
+  anterior = {
+    ...cfg,
+    ia_nivel_rigor: rigor,
+    limpeza_pedidos_dias: diasAuto
+  };
   moldeRegrasPadrao = typeof cfg.molde_regras_padrao === "string" ? cfg.molde_regras_padrao : "";
   regrasForcadoEditado = false;
   document.querySelector("#chave-atual").textContent = cfg.chave_configurada
@@ -121,9 +312,11 @@ function aplicarNaTela(cfg) {
       campo.value = "";
       continue;
     }
-    if (campo.type === "checkbox") campo.checked = Boolean(cfg[campo.name]);
-    else campo.value = cfg[campo.name] ?? "";
+    if (campo.type === "checkbox") campo.checked = Boolean(anterior[campo.name]);
+    else campo.value = anterior[campo.name] ?? "";
   }
+  atualizarDescricaoRigor();
+  sincronizarLimpezaAutoNaTela(diasAuto);
   atualizarDestino(campos.transporte, campos.destino);
   themeSelect.value = lerTema();
   sincronizarBotaoSalvar();
@@ -146,6 +339,12 @@ async function configurar(salvar) {
   let mudancas = [];
   if (salvar) {
     const atuais = valoresFormulario();
+    if (!Number.isInteger(atuais.limpeza_pedidos_dias) || atuais.limpeza_pedidos_dias < 0 || atuais.limpeza_pedidos_dias > 3650) {
+      ativarCategoria("operacao");
+      avisar(aviso, "Informe um número inteiro entre 0 e 3650 dias para a limpeza automática.", "error");
+      cfgLimpezaAutoDias?.focus();
+      return;
+    }
     mudancas = Object.entries(atuais).filter(([nome, valor]) =>
       valor !== anterior[nome] || (nome === "cardapio_regras" && regrasForcadoEditado)
     );
@@ -194,6 +393,140 @@ bvTransporte.addEventListener("change", () => {
 
 themeSelect.addEventListener("change", () => {
   aplicarTema(themeSelect.value);
+});
+
+cfgIaNivelRigor?.addEventListener("change", () => {
+  atualizarDescricaoRigor();
+  sincronizarBotaoSalvar();
+});
+
+cfgLimpezaAutoSelect?.addEventListener("change", () => {
+  const escolha = cfgLimpezaAutoSelect.value;
+  if (escolha === "custom") {
+    atualizarVisibilidadeLimpezaAuto(true);
+    if (cfgLimpezaAutoDias) {
+      const atual = Number(cfgLimpezaAutoDias.value);
+      if (!Number.isInteger(atual) || atual <= 0) {
+        cfgLimpezaAutoDias.value = "30";
+      }
+      cfgLimpezaAutoDias.focus();
+      cfgLimpezaAutoDias.select();
+    }
+  } else {
+    if (cfgLimpezaAutoDias) cfgLimpezaAutoDias.value = escolha;
+    atualizarVisibilidadeLimpezaAuto(false);
+  }
+  sincronizarBotaoSalvar();
+});
+
+cfgLimpezaAutoDias?.addEventListener("input", sincronizarBotaoSalvar);
+cfgLimpezaAutoDias?.addEventListener("change", sincronizarBotaoSalvar);
+
+cfgLimpezaManualCriterio?.addEventListener("change", () => {
+  sincronizarControlesLimpezaManual();
+  limparPreviaLimpeza();
+  avisar(cfgLimpezaStatus, "");
+  if (cfgLimpezaManualCriterio.value === "custom") {
+    cfgLimpezaManualDias?.focus();
+    cfgLimpezaManualDias?.select();
+  }
+});
+
+cfgLimpezaManualDias?.addEventListener("input", () => {
+  limparPreviaLimpeza();
+  avisar(cfgLimpezaStatus, "");
+});
+
+cfgLimpezaManualDias?.addEventListener("change", () => {
+  limparPreviaLimpeza();
+  avisar(cfgLimpezaStatus, "");
+});
+
+cfgLimpezaIncluirAprovacao?.addEventListener("change", () => {
+  limparPreviaLimpeza();
+  avisar(cfgLimpezaStatus, "");
+});
+
+btnLimpezaCancelar?.addEventListener("click", () => {
+  limparPreviaLimpeza();
+  avisar(cfgLimpezaStatus, "");
+});
+
+btnLimpezaPrevia?.addEventListener("click", async () => {
+  if (!carregada || limpezaEmAndamento) return;
+  const criterio = lerCriterioLimpezaManual();
+  if (!criterio) {
+    limparPreviaLimpeza();
+    avisar(cfgLimpezaStatus, "Informe uma quantidade inteira entre 1 e 3650 dias.", "warn");
+    cfgLimpezaManualDias?.focus();
+    return;
+  }
+  limparPreviaLimpeza();
+  const atual = ++versaoPreviaLimpeza;
+  limpezaEmAndamento = true;
+  btnLimpezaPrevia.disabled = true;
+  avisar(cfgLimpezaStatus, "Verificando pedidos elegíveis…");
+  try {
+    const dados = await fetchJson("pedidos/limpeza/previa", {
+      method: "POST",
+      body: criterio,
+      signal: AbortSignal.timeout(20000)
+    });
+    if (atual !== versaoPreviaLimpeza) return;
+    previaLimpeza = { criterio, dados };
+    renderizarPreviaLimpeza(criterio, dados);
+    avisar(cfgLimpezaStatus, "");
+  } catch (erro) {
+    if (atual !== versaoPreviaLimpeza) return;
+    limparPreviaLimpeza();
+    avisar(cfgLimpezaStatus, erro.message || "Não foi possível verificar pedidos elegíveis.", "error");
+    registrarLog("WARN", "Falha ao calcular prévia de limpeza de pedidos.");
+  } finally {
+    limpezaEmAndamento = false;
+    btnLimpezaPrevia.disabled = false;
+  }
+});
+
+btnLimpezaExecutar?.addEventListener("click", async () => {
+  if (!carregada || limpezaEmAndamento || !previaLimpeza) return;
+  const { criterio } = previaLimpeza;
+  limpezaEmAndamento = true;
+  btnLimpezaExecutar.disabled = true;
+  if (btnLimpezaPrevia) btnLimpezaPrevia.disabled = true;
+  if (btnLimpezaCancelar) btnLimpezaCancelar.disabled = true;
+  avisar(cfgLimpezaStatus, "Removendo pedidos antigos…");
+  try {
+    const res = await fetchJson("pedidos/limpeza", {
+      method: "POST",
+      body: { ...criterio, confirmar: true },
+      signal: AbortSignal.timeout(30000)
+    });
+    const removidos = Number(res?.removidos ?? 0);
+    const tickets = Number(res?.tickets_removidos ?? 0);
+    const alteracoes = Number(res?.alteracoes_removidas ?? 0);
+    const vendasDesv = Number(res?.vendas_desvinculadas ?? 0);
+    limparPreviaLimpeza();
+    avisar(
+      cfgLimpezaStatus,
+      "Limpeza concluída: " + removidos + " pedido(s) removido(s), " +
+      tickets + " ticket(s), " + alteracoes + " alteração(ões). " +
+      vendasDesv + " venda(s) mantida(s) intacta(s)."
+    );
+    registrarLog(
+      "INFO",
+      "Limpeza manual de pedidos: " + removidos + " removido(s), " +
+      tickets + " ticket(s), " + alteracoes + " alteração(ões), " +
+      vendasDesv + " venda(s) preservada(s)."
+    );
+  } catch (erro) {
+    avisar(cfgLimpezaStatus, erro.message || "Não foi possível executar a limpeza de pedidos.", "error");
+    registrarLog("WARN", "Falha ao executar limpeza manual de pedidos.");
+  } finally {
+    limpezaEmAndamento = false;
+    btnLimpezaExecutar.disabled = false;
+    if (btnLimpezaPrevia) btnLimpezaPrevia.disabled = false;
+    if (btnLimpezaCancelar) btnLimpezaCancelar.disabled = false;
+  }
 });
 
 formulario.addEventListener("invalid", evento => {
@@ -501,5 +834,7 @@ window.addEventListener("storage", () => {
   themeSelect.value = lerTema();
 });
 
+atualizarDescricaoRigor();
+sincronizarControlesLimpezaManual();
 ativarCategoria("geral");
 void configurar(false);

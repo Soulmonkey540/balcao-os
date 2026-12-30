@@ -1,3 +1,4 @@
+import type { NivelRigorIA } from "../config.js";
 import { sugerirRegras, type OpcoesRegras } from "./regras.js";
 import { validarChaveGemini } from "../config.js";
 import { decidir } from "../pedidos/pedidos.js";
@@ -24,8 +25,8 @@ export class Interpretacao {
               private entregar: (resultado: Resultado) => void, private opcoes: Integracoes = {}) {}
 
   private configurar() {
-    return this.db.prepare<[], { chave: string | null; modelo: string }>(
-      "SELECT gemini_chave chave, gemini_modelo modelo FROM configuracao"
+    return this.db.prepare<[], { chave: string | null; modelo: string; nivelRigor: NivelRigorIA }>(
+      "SELECT gemini_chave chave, gemini_modelo modelo, ia_nivel_rigor nivelRigor FROM configuracao"
     ).get()!;
   }
 
@@ -74,7 +75,7 @@ export class Interpretacao {
     const log = (mensagem: string) => console.log("[IA] sessão " + sessao + " " + mensagem);
     let etapa = "preparação";
     try {
-      const { chave, modelo } = this.configurar();
+      const { chave, modelo, nivelRigor } = this.configurar();
       if (!chave) return log("sem_chave_gemini");
       if (!modelo) return log("sem_modelo_gemini");
       if (this.ativas.has(sessao)) return log("analise_em_curso");
@@ -93,7 +94,7 @@ export class Interpretacao {
       }, this.opcoes);
       signal.throwIfAborted();
       etapa = "validação da resposta";
-      const interpretacao = validar(valor, lote, ultimo);
+      const interpretacao = validar(valor, lote, ultimo, nivelRigor);
       const resultado = { sessao, ultimoId, interpretacao };
       etapa = "gravação da decisão";
       const vigente = this.db.transaction(() => {

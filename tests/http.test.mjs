@@ -22,7 +22,7 @@ test("duas inicializações em disco com HTTP local e configuração preservada"
         body: JSON.stringify(dados)
       });
       for (const [pragma, valor] of Object.entries({
-        journal_mode: "wal", user_version: 4, foreign_keys: 1, busy_timeout: 5000
+        journal_mode: "wal", user_version: 6, foreign_keys: 1, busy_timeout: 5000
       })) assert.equal(db.pragma(pragma, { simple: true }), valor);
       assert.equal(db.prepare("SELECT count(*) FROM configuracao").pluck().get(), 1);
       for (const caminho of ["/", "/apps/catalogo"]) {
@@ -36,6 +36,8 @@ test("duas inicializações em disco com HTTP local e configuração preservada"
       }
       if (rodada === 0) {
         const inicial = await (await fetch(url)).json();
+        assert.equal(inicial.limpeza_pedidos_dias, 0);
+        assert.equal(inicial.ia_nivel_rigor, "equilibrado");
         assert.equal(inicial.onboarding_concluido, false);
         assert.equal((await (await fetch(origem + "/api/status")).json()).primeiro_acesso, true);
         const resposta = await patch({ gemini_chave: chave, debounce_s: 12 });
@@ -44,6 +46,8 @@ test("duas inicializações em disco com HTTP local e configuração preservada"
         assert.equal((await patch({ nome_loja: "Loja fictícia", onboarding_concluido: true })).status, 200);
         assert.equal((await patch({ debounce_s: 13 }, "http://outra.invalid")).status, 400);
         for (const dados of [
+          { limpeza_pedidos_dias: -1 }, { limpeza_pedidos_dias: 3651 }, { limpeza_pedidos_dias: 1.5 },
+          { ia_nivel_rigor: "outro" }, { ia_nivel_rigor: null },
           { debounce_s: 16 }, { timeout_h: 2.5 }, { contexto_limite: "12" },
           { gemini_modelo: "outro" }, { transporte: "tcp", destino: "8.8.8.8" },
           { transporte: "usb", destino: "remoto" }, { desconhecido: true }, { id: 1 }

@@ -1,3 +1,4 @@
+import { agendarLimpezaPedidos } from "./pedidos/limpeza.js";
 import { Interpretacao, type Integracoes, type Resultado } from "./ia/interpretacao.js";
 import { Fila } from "./impressao/fila.js";
 import { EventEmitter, once } from "node:events";
@@ -39,6 +40,7 @@ export async function iniciar(
   const pasta = join(dados, "auth_baileys");
   const lotes = new EventEmitter<{ lote: [Lote]; interpretacao: [Resultado] }>();
   let whatsapp: Conexao | undefined;
+  let limpeza: ReturnType<typeof agendarLimpezaPedidos> | undefined;
   let backup: BackupAgendado | undefined;
   let servidor: Server | undefined;
   try {
@@ -55,6 +57,7 @@ export async function iniciar(
     whatsapp = new Conexao(pasta, abrir, sessoes, eventos);
     backup = agendarBackupSemanal(db, dados, log, opcoes.backup);
     await backup.pronto;
+    limpeza = agendarLimpezaPedidos(db, log, eventos);
     const encerrar = () => {
       eventos.encerrar();
       servidor?.close();
@@ -63,6 +66,7 @@ export async function iniciar(
     servidor = criarServidor(db, log, eventos, fila, whatsapp, ia, atualizador).listen(porta, "127.0.0.1");
     await once(servidor, "listening");
     servidor.once("close", () => {
+      limpeza?.parar();
       backup?.parar();
       whatsapp?.encerrar();
       db.close();
@@ -74,6 +78,7 @@ export async function iniciar(
     return { servidor, db, eventos, lotes, backup };
   } catch (erro) {
     backup?.parar();
+    limpeza?.parar();
     await backup?.pronto;
     whatsapp?.encerrar();
     db.close();

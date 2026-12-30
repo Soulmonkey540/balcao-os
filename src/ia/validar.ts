@@ -1,3 +1,4 @@
+import type { NivelRigorIA } from "../config.js";
 import { sanitizar } from "../whatsapp/entrada.js";
 import type { Lote } from "../whatsapp/sessoes.js";
 import { contrato, pedido, type PedidoExtraido, type RetornoGemini, type UltimoPedido } from "./contrato.js";
@@ -68,14 +69,22 @@ function evidencia(lote: Lote, sinal: RegExp): boolean {
   });
 }
 
-function confirmou(lote: Lote): boolean {
+function confirmou(lote: Lote, nivel: NivelRigorIA): boolean {
   const novas = lote.mensagens.filter(m => m.nova);
   const textos = novas.filter(m => m.tipo === "texto").map(m => ({
     remetente: m.remetente,
     texto: normal(m.conteudo).replace(/\bnao precisa (?:de )?(troco|sacola|talher|guardanapo|nota|embalagem)\b/g, "")
   }));
   if (textos.some(({ texto }) => /\b(nao|nem|nunca|talvez|depende|desconsider\w*|deixa pra la)\b/.test(texto))) return false;
+  if (nivel === "rigoroso") {
+    return novas.some(m => m.remetente === "ATENDENTE" && m.tipo === "audio") ||
+      textos.some(({ remetente, texto }) => remetente === "ATENDENTE" && !texto.includes("?") &&
+        /\b(confirmad[oa]|confirmo|fechad[oa]|fechou|pedido aceito|confirmando o pedido)\b/.test(texto));
+  }
   if (novas.some(m => m.tipo === "audio")) return true;
+  if (nivel === "muito_liberal") {
+    return textos.some(({ texto }) => texto.trim() && !/\?|\b(quanto|cardapio|menu|precos?|valor(?:es)?|orcamento)\b/.test(texto));
+  }
   return textos.some(({ texto, remetente }) => texto.split(/(?<=[.!?])\s*/).some(frase => {
     if (/\?|\b(se(?! possivel\b)|poderia|quanto|sera que|gostaria de saber)\b/.test(frase)) return false;
     if (/\b(quero (saber|ver|consultar)|cardapio|menu|precos?|valor(?:es)?|orcamento)\b/.test(frase)) return false;
@@ -87,7 +96,7 @@ function confirmou(lote: Lote): boolean {
   }));
 }
 
-export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido): RetornoGemini {
+export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido, nivel: NivelRigorIA = "equilibrado"): RetornoGemini {
   if (!atende(contrato, valor)) throw new Error("Formato inválido.");
   const resposta = valor as RetornoGemini;
   const { acao, alteracao, resumo_curto } = resposta;
@@ -120,7 +129,7 @@ export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido): Reto
     if (acao === "pedido_confirmado" && (!atual.itens.length ||
         lote.mensagens.some(m => m.nova && /\b(cancel\w*|desist\w*|troc(?:a\w*|o por)|substitu\w*|alterar|mudar)\b/.test(normal(m.conteudo))) ||
         (ultimo && !evidencia(lote, /\b(novo|outro|mais um|de novo|repetir|novamente|segunda compra)\b/)))) throw erro;
-    if (acao === "pedido_confirmado" && (resposta.confianca === "baixa" || !confirmou(lote))) {
+    if (acao === "pedido_confirmado" && (resposta.confianca === "baixa" || !confirmou(lote, nivel))) {
       return { ...resposta, acao: "em_andamento" };
     }
   }

@@ -44,6 +44,10 @@ export class Eventos {
     if (alerta_id) this.emitir("alerta.aberto", { alerta_id, pedido_id });
   }
 
+  pedidosLimpos(removidos: number): void {
+    this.emitir("pedidos.limpos", { removidos });
+  }
+
   visto(alerta_id: number): void {
     this.emitir("alerta.visto", { alerta_id });
   }

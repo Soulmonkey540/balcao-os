@@ -1,3 +1,4 @@
+import { montarInstrucao } from "../dist/ia/prompt.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -155,6 +156,13 @@ test("painel e SQLite em disco, áudio transitório, catálogo opcional, SSE e f
   const api = (rota, method, dados) => fetch(origin + rota, {
     method, headers: { origin, "Content-Type": "application/json" }, body: JSON.stringify(dados)
   });
+  const rigor = () => db.prepare("SELECT ia_nivel_rigor FROM configuracao").pluck().get();
+  assert.equal(rigor(), "equilibrado");
+  for (const ia_nivel_rigor of ["muito_liberal", "rigoroso", "equilibrado", "invalido"]) {
+    const r = await api("/api/configuracao", "PATCH", { ia_nivel_rigor });
+    assert.equal(r.status, ia_nivel_rigor === "invalido" ? 400 : 200);
+    assert.equal(rigor(), ia_nivel_rigor === "invalido" ? "equilibrado" : ia_nivel_rigor);
+  }
   const fluxo = (await api("/api/eventos")).text();
   const config = await api("/api/configuracao", "PATCH", {
     gemini_modelo: "models/" + modelo, gemini_chave: chave, incluir_catalogo: true, cardapio_regras: "Entrega local"
@@ -620,4 +628,58 @@ test("molde e sugestão de regras usam estoque ativo sem salvar nem expor erros 
     assert.doesNotMatch(await res.text(), /segredo|https|googleapis/);
   }
   assert.deepEqual(db.prepare("SELECT * FROM configuracao").get(), antes);
+});
+
+for (const [nivel, trecho] of [
+  ["muito_liberal", "sem resposta do ATENDENTE"],
+  ["equilibrado", "confirmação curta do ATENDENTE"],
+  ["rigoroso", "confirmação explícita de fechamento"]
+]) {
+  for (const [cliente, atendente, confirma] of [
+    ["2 pastéis de carne", "", nivel === "muito_liberal"],
+    ["1 pastel", "blz", nivel !== "rigoroso"],
+    ["1 pastel", "Pedido confirmado", true]
+  ]) {
+    test(nivel + " avalia " + cliente + " / " + atendente, async t => {
+      const valor = retorno("pedido_confirmado", "Pastel");
+      const dados = lote(cliente);
+      if (atendente) dados.mensagens.push({ id: 2, tipo: "texto", nova: true, remetente: "ATENDENTE", conteudo: atendente });
+      assert.equal(validar(valor, dados, undefined, nivel).acao, confirma ? "pedido_confirmado" : "em_andamento");
+      let instrucao;
+      const { sessoes, aguardar, db } = await ambiente(t, async (_, { body }) => {
+        instrucao = JSON.parse(body).systemInstruction.parts[0].text;
+        return resposta(valor);
+      });
+      db.prepare("UPDATE configuracao SET ia_nivel_rigor = ?").run(nivel);
+      const messages = [mensagem("a", { conversation: cliente })];
+      if (atendente) messages.push(mensagem("b", { conversation: atendente }, true));
+      sessoes.receber({ type: "notify", messages });
+      await aguardar();
+      assert.equal(instrucao, montarInstrucao(nivel));
+      assert.ok(instrucao.includes(trecho));
+      assert.match(instrucao, /Nunca extraia CPF ou dados de cartão/);
+      assert.equal(db.prepare("SELECT count(*) FROM tickets").pluck().get(), Number(confirma));
+    });
+  }
+}
+
+test("rigor respeita recusas, consultas e autoria da confirmação", () => {
+  const valor = retorno("pedido_confirmado", "Pastel");
+  const acao = (dados, nivel) => validar(valor, dados, undefined, nivel).acao;
+  for (const texto of ["não", "talvez", "desconsidera", "deixa pra lá", "quanto custa", "cardápio", "preços", "1 pastel?", " "]) {
+    assert.equal(acao(lote(texto), "muito_liberal"), "em_andamento");
+  }
+  assert.equal(acao(lote("1 pastel, não precisa de troco"), "muito_liberal"), "pedido_confirmado");
+  const dados = lote("confirmado");
+  assert.equal(acao(dados, "rigoroso"), "em_andamento");
+  const m = dados.mensagens[0];
+  m.tipo = "audio";
+  assert.equal(acao(dados, "rigoroso"), "em_andamento");
+  assert.equal(acao(dados, "muito_liberal"), "pedido_confirmado");
+  m.remetente = "ATENDENTE";
+  assert.equal(acao(dados, "rigoroso"), "pedido_confirmado");
+  m.tipo = "texto";
+  for (m.conteudo of ["ok", "anotado", "confirmado?", "não confirmado"]) {
+    assert.equal(acao(dados, "rigoroso"), "em_andamento");
+  }
 });

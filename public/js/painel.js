@@ -122,6 +122,12 @@ function indisponivel() {
   aplicarDot(document.querySelector("#bvWaDot"), "danger");
 }
 
+function rotuloRigorIa(nivel) {
+  if (nivel === "muito_liberal") return "Muito liberal";
+  if (nivel === "rigoroso") return "Rigoroso";
+  return "Equilibrado";
+}
+
 async function atualizarConfigInfo() {
   try {
     const cfg = await fetchJson("configuracao");
@@ -130,7 +136,7 @@ async function atualizarConfigInfo() {
     document.querySelector("#topStoreName").textContent = nome;
     const modelo = cfg.gemini_modelo || "Desativado";
     document.querySelector("#cfgGeminiInfo").textContent =
-      "Modelo: " + modelo + " | Debounce: " + cfg.debounce_s + "s";
+      "Modelo: " + modelo + " | Debounce: " + cfg.debounce_s + "s | Rigor: " + rotuloRigorIa(cfg.ia_nivel_rigor);
     const destino = cfg.transporte === "simulador" ? "Simulador local" : (cfg.destino || "Não configurado");
     document.querySelector("#cfgPrinterInfo").textContent =
       "Transporte: " + cfg.transporte.toUpperCase() + " · " + larguraAtual + "mm · " + destino;
@@ -359,6 +365,16 @@ eventos.addEventListener("venda.criada", ev => {
   if (dados?.venda_id) {
     registrarLog("INFO", "Venda #" + dados.venda_id + " confirmada.");
   }
+});
+eventos.addEventListener("pedidos.limpos", ev => {
+  const dados = lerPayload(ev);
+  const removidos = Number(dados?.removidos ?? 0);
+  registrarLog(
+    "INFO",
+    Number.isFinite(removidos) && removidos > 0
+      ? "Limpeza de pedidos concluída (" + removidos + " removido" + (removidos === 1 ? "" : "s") + ")."
+      : "Limpeza de pedidos concluída."
+  );
 });
 eventos.addEventListener("configuracao.atualizada", () => {
   registrarLog("INFO", "Configuração local atualizada.");

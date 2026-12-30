@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-type Evento = "iniciado" | "encerrado" | "falha_inicializacao" | "falha_http" | "falha_impressao" | "configuracao_atualizada" | "backup_criado" | "falha_backup" | "atualizacao_iniciada" | "falha_atualizacao";
+type Evento = "pedidos_antigos_removidos" | "falha_limpeza_pedidos" | "iniciado" | "encerrado" | "falha_inicializacao" | "falha_http" | "falha_impressao" | "configuracao_atualizada" | "backup_criado" | "falha_backup" | "atualizacao_iniciada" | "falha_atualizacao";
 
 export function criarLog(dados: string) {
   const pasta = join(dados, "logs");

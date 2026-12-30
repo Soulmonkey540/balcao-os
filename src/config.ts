@@ -17,6 +17,8 @@ Adicionais:
 Itens avulsos e observações:
 [Descreva itens fora do catálogo e combinações que exigem confirmação.]`;
 
+export type NivelRigorIA = "muito_liberal" | "equilibrado" | "rigoroso";
+
 const opcoes = (...valores: unknown[]) => (valor: unknown) => valores.includes(valor);
 const texto = (valor: unknown): valor is string =>
   typeof valor === "string" && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(valor);
@@ -49,10 +51,12 @@ export function resolverPastaDados(raizApp?: string): string {
 }
 
 const validadores: Record<string, (valor: unknown) => boolean> = {
+  limpeza_pedidos_dias: v => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 3650,
   nome_loja: imprimivel,
   gemini_chave: v => v === null || v === "" || validarChaveGemini(v),
   gemini_modelo: v => v === "" || normalizarModeloGemini(v) !== undefined,
   cardapio_regras: imprimivel,
+  ia_nivel_rigor: opcoes("muito_liberal", "equilibrado", "rigoroso"),
   incluir_catalogo: flag,
   debounce_s: opcoes(12, 13, 14, 15),
   contexto_limite: opcoes(10, 11, 12),

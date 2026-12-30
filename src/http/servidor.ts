@@ -1,5 +1,6 @@
 import { gerarPlanilha, importarPlanilha, mimeExcel } from "../catalogo/planilha.js";
 import { ErroAtualizacao, lerVersaoAtual, verificarAtualizacao, type Atualizador } from "../atualizacao.js";
+import { limparPedidosAntigos, preverLimpezaPedidos } from "../pedidos/limpeza.js";
 import { listarPedidos, detalhe, alteracoes } from "../pedidos/pedidos.js";
 import { comando, corpo, ErroPedido } from "../pedidos/comandos.js";
 import { ErroGemini, type Interpretacao } from "../ia/interpretacao.js";
@@ -120,6 +121,16 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     res.json({ pausada: whatsapp.sessoes.pausada });
   });
   app.get("/api/eventos", (_req, res) => eventos.conectar(res));
+  app.post("/api/pedidos/limpeza/previa", escrita, (req: express.Request, res: express.Response) => {
+    res.json(preverLimpezaPedidos(db, req.body));
+  });
+  app.post("/api/pedidos/limpeza", escrita, (req: express.Request, res: express.Response) => {
+    const { confirmar, ...criterio } = req.body ?? {};
+    if (confirmar !== true) throw new ErroPedido(400);
+    const resultado = limparPedidosAntigos(db, criterio, log);
+    if (resultado.removidos) eventos.pedidosLimpos(resultado.removidos);
+    res.json(resultado);
+  });
   app.get("/api/pedidos", (_req, res) => res.json(listarPedidos(db)));
   app.get("/api/pedidos/:id", (req, res, next) => {
     const pedido = detalhe(db, identificador(req.params.id));
@@ -282,7 +293,7 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     }
     log("configuracao_atualizada");
     if (["timeout_h", "debounce_s", "contexto_limite", "gemini_chave", "gemini_modelo",
-         "incluir_catalogo", "cardapio_regras"].some(c => Object.hasOwn(req.body, c) && !(c === "gemini_chave" && req.body[c] === ""))) {
+         "ia_nivel_rigor", "incluir_catalogo", "cardapio_regras"].some(c => Object.hasOwn(req.body, c) && !(c === "gemini_chave" && req.body[c] === ""))) {
       whatsapp?.sessoes.reagendar(true);
     }
     eventos.configuracao();

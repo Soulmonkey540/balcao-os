@@ -44,7 +44,10 @@ BalcãoOS/
 ├── migrations/
 │   ├── 001_inicial.sql
 │   ├── 002_corte.sql
-│   └── 003_onboarding.sql
+│   ├── 003_onboarding.sql
+│   ├── 004_cliente_telefone.sql
+│   ├── 005_limpeza_pedidos.sql
+│   └── 006_ia_rigor.sql
 ├── scripts/
 │   ├── instalar.ps1
 │   ├── preparar.mjs
@@ -75,7 +78,8 @@ BalcãoOS/
 │   │   └── validar.ts
 │   ├── pedidos/
 │   │   ├── pedidos.ts
-│   │   └── comandos.ts
+│   │   ├── comandos.ts
+│   │   └── limpeza.ts
 │   ├── impressao/
 │   │   ├── fila.ts
 │   │   ├── escpos.ts
@@ -365,6 +369,12 @@ A pasta de dados é resolvida por `BALCAO_DATA_DIR`, ou pela pasta irmã `data/`
 
 A prévia persistida em `tickets.previa` é um objeto JSON com `colunas` e uma lista `linhas` de objetos com `texto` e `destaque`. O transporte usa o buffer e o destino gravados na criação. Alterações de configuração valem para novos tickets. Pedidos e alterações usam a mesma fila. A conferência de saída resolve mudanças retidas na transação que encerra a incerteza. A reimpressão preserva o destino salvo.
 
+### Limpeza de pedidos e rigor da IA
+
+`migrations/005_limpeza_pedidos.sql` adiciona `configuracao.limpeza_pedidos_dias`. O padrão `0` desativa a limpeza automática. Com 1 a 3650 dias, o serviço verifica a idade dos pedidos ao iniciar e a cada seis horas. Alertas não vistos e tickets em `fila`, `enviando` ou `incerto` bloqueiam a remoção. Somente a limpeza manual por dias permite incluir `aguarda_aprovacao` com `incluir_aguarda_aprovacao: true`.
+
+`migrations/006_ia_rigor.sql` adiciona `configuracao.ia_nivel_rigor`. O padrão `'equilibrado'` aceita solicitação direta de compra ou confirmação curta do atendente com item pedido. O modo `muito_liberal` aceita até uma lista isolada de itens do cliente. O modo `rigoroso` exige fechamento explícito em nova mensagem do atendente.
+
 ### Invariantes da gravação
 
 - **Sessão e lote.** `chave_externa` representa conversa normalizada, direção e ID de mensagem do WhatsApp. O cursor começa em zero. Ler a janela por ID local decrescente, limitar e ordenar para a IA por horário de envio com desempate por ID. O serviço verifica que a mensagem final pertence à sessão e que o lote está além do cursor. `pedidos.id` é o número local do pedido. O último pedido da sessão é o de maior ID.
@@ -553,6 +563,8 @@ Mesma origem, apenas loopback. Validar origem nas mutações, aceitar JSON para 
 | `GET /api/whatsapp/qr` | QR vigente como imagem local sem cache, 404 se ausente. |
 | `PUT /api/whatsapp/pausa` | `{ "pausada": true }` ou `false`. Retornar estado efetivo. |
 | `GET /api/pedidos` | Últimos 30 pedidos com número, resumo, `nome_cliente`, `pagamento`, estado e referência do ticket. |
+| `POST /api/pedidos/limpeza/previa` | Conta pedidos, tickets, alterações e vendas afetados pelo modo `dias` ou `concluidos`, sem gravar. |
+| `POST /api/pedidos/limpeza` | Com o mesmo filtro e `confirmar: true`, reavalia e remove pedidos elegíveis, tickets e alterações em transação. Preserva integralmente `vendas` e `itens_venda`, desfazendo apenas o vínculo com `vendas.pedido_id = NULL`. |
 | `GET /api/pedidos/:id` | Pedido original, atual, alterações, tickets e venda vinculada, quando houver. |
 | `GET /api/alertas` | Alterações ainda não vistas, com IDs, número, aviso, diferenças e horário. |
 | `PUT /api/alertas/:id/visto` | Reconhecer uma ocorrência de forma idempotente. |
@@ -609,6 +621,7 @@ Cada página mantém um `EventSource` em `/api/eventos`. Publicar `text/event-st
 | `configuracao.atualizada` | `{}` | Painel consulta o estado da impressora configurada. |
 | `whatsapp.qr` | `{ disponivel }` | Painel consulta ou remove a imagem vigente. |
 | `pedido.atualizado` | `{ pedido_id, estado }` | Painel busca pedido e atualiza lista. |
+| `pedidos.limpos` | `{ removidos }` | Atualiza o painel após a remoção efetiva de pedidos. |
 | `alerta.aberto` | `{ alerta_id, pedido_id }` | Painel busca pendências imediatamente, fixa a faixa e toca som se permitido. |
 | `alerta.visto` | `{ alerta_id }` | Painel remove apenas a ocorrência reconhecida em todas as abas. |
 | `ticket.atualizado` | `{ ticket_id, estado }` | Painel atualiza fila, prévia e falhas. |

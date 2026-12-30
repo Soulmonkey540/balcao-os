@@ -1,11 +1,11 @@
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { iniciar } from "../dist/main.js";
 import { compararSemver } from "../dist/atualizacao.js";
 
 function zipSimulado() {
@@ -29,7 +29,19 @@ test("compararSemver ordena versões estáveis e pré-lançamentos", () => {
   assert.equal(compararSemver("0.1.0", "0.1.1"), -1);
 });
 
-test("GET /api/atualizacao informa versão disponível ou atualizada", async t => {
+function limparServidor(t, pasta, servidor, eventos) {
+  const fechado = new Promise(resolve => servidor.once("close", resolve));
+  t.after(async () => {
+    eventos.encerrar();
+    if (servidor.listening) servidor.close();
+    await fechado;
+    rmSync(pasta, { recursive: true, force: true });
+  });
+  return fechado;
+}
+
+async function testarConsulta(t) {
+  const { iniciar } = await import("../dist/main.js");
   const pasta = mkdtempSync(join(tmpdir(), "balcao-upd-check-"));
   let tag = "v0.9.0";
   const { servidor, eventos } = await iniciar(pasta, 0, async () => async () => {}, {}, {
@@ -38,11 +50,7 @@ test("GET /api/atualizacao informa versão disponível ou atualizada", async t =
       enviar: async () => Response.json(release(tag))
     }
   });
-  t.after(async () => {
-    eventos.encerrar();
-    if (servidor.listening) await new Promise(resolve => servidor.close(resolve));
-    rmSync(pasta, { recursive: true, force: true });
-  });
+  limparServidor(t, pasta, servidor, eventos);
   const origin = "http://127.0.0.1:" + servidor.address().port;
   const disp = await (await fetch(origin + "/api/atualizacao")).json();
   const status = await (await fetch(origin + "/api/status")).json();
@@ -56,9 +64,10 @@ test("GET /api/atualizacao informa versão disponível ou atualizada", async t =
   const atual = await (await fetch(origin + "/api/atualizacao")).json();
   assert.equal(atual.disponivel, false);
   assert.equal(atual.versao_disponivel, "0.1.0");
-});
+}
 
-test("POST /api/atualizacao/aplicar rejeita payload não-ZIP sem encerrar o servidor", async t => {
+async function testarPacoteInvalido(t) {
+  const { iniciar } = await import("../dist/main.js");
   const pasta = mkdtempSync(join(tmpdir(), "balcao-upd-bad-"));
   let chamado = false;
   const { servidor, eventos } = await iniciar(pasta, 0, async () => async () => {}, {}, {
@@ -70,11 +79,7 @@ test("POST /api/atualizacao/aplicar rejeita payload não-ZIP sem encerrar o serv
       disparar: () => { chamado = true; }
     }
   });
-  t.after(async () => {
-    eventos.encerrar();
-    if (servidor.listening) await new Promise(resolve => servidor.close(resolve));
-    rmSync(pasta, { recursive: true, force: true });
-  });
+  limparServidor(t, pasta, servidor, eventos);
   const origin = "http://127.0.0.1:" + servidor.address().port;
   const res = await fetch(origin + "/api/atualizacao/aplicar", {
     method: "POST",
@@ -86,13 +91,14 @@ test("POST /api/atualizacao/aplicar rejeita payload não-ZIP sem encerrar o serv
   assert.equal(chamado, false);
   assert.equal(servidor.listening, true);
   assert.match(readFileSync(join(pasta, "logs", "balcao.log"), "utf8"), /falha_atualizacao/);
-});
+}
 
-test("POST /api/atualizacao/aplicar valida ZIP, cria backup, dispara script e encerra limpo", async t => {
+async function testarAplicacao(t) {
+  const { iniciar } = await import("../dist/main.js");
   const pasta = mkdtempSync(join(tmpdir(), "balcao-upd-ok-"));
   const raizSimulada = join(pasta, "app");
   let disparo;
-  const { servidor, db } = await iniciar(pasta, 0, async () => async () => {}, {}, {
+  const { servidor, db, eventos } = await iniciar(pasta, 0, async () => async () => {}, {}, {
     atualizacao: {
       versaoAtual: "0.1.0",
       raizApp: raizSimulada,
@@ -104,12 +110,10 @@ test("POST /api/atualizacao/aplicar valida ZIP, cria backup, dispara script e en
       }
     }
   });
+  const fechado = limparServidor(t, pasta, servidor, eventos);
   t.after(() => {
     if (disparo?.zip) rmSync(dirname(disparo.zip), { recursive: true, force: true });
-    if (servidor.listening) servidor.close();
-    rmSync(pasta, { recursive: true, force: true });
   });
-  const fechado = new Promise(resolve => servidor.once("close", resolve));
   const origin = "http://127.0.0.1:" + servidor.address().port;
   const res = await fetch(origin + "/api/atualizacao/aplicar", {
     method: "POST",
@@ -130,20 +134,26 @@ test("POST /api/atualizacao/aplicar valida ZIP, cria backup, dispara script e en
   assert.equal(existsSync(disparo.zip), true);
   assert.equal(readdirSync(join(pasta, "backups")).length >= 1, true);
   assert.match(readFileSync(join(pasta, "logs", "balcao.log"), "utf8"), /atualizacao_iniciada/);
-});
-
-const windows = { skip: process.platform !== "win32" };
+}
 
 function instalacaoTemporaria(t) {
   const raiz = mkdtempSync(join(tmpdir(), "balcao teste "));
   t.after(() => rm(raiz, { recursive: true, force: true, maxRetries: 40, retryDelay: 150 }));
-  return raiz;
+  // Isolar o mutex por instalação sem disputar o atalho real da sessão do Windows.
+  const script = readFileSync("scripts/abrir-painel.ps1", "utf8");
+  const nome = "Local\\BalcaoOS_Launcher";
+  assert.ok(script.includes("'" + nome + "'"));
+  const mutex = nome + "-" + raiz.slice(-6);
+  writeFileSync(join(raiz, "abrir-painel.ps1"), script.replace(nome, mutex));
+  return { raiz, mutex };
 }
 
-function executarPS(cwd, comando) {
-  return execFileSync("powershell.exe", [
-    "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", comando
-  ], { cwd, windowsHide: true, encoding: "utf8", timeout: 30000 });
+const executar = promisify(execFile);
+async function executarPS(cwd, comando) {
+  const { stdout } = await executar("powershell.exe", [
+    "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", comando
+  ], { cwd, windowsHide: true, encoding: "utf8", timeout: 10000 });
+  return stdout;
 }
 
 test("scripts do atalho, atualização e instalação mantêm UTF-8 com BOM", () => {
@@ -152,12 +162,24 @@ test("scripts do atalho, atualização e instalação mantêm UTF-8 com BOM", ()
   }
 });
 
-test("atalho encerra sem abrir processos quando outro processo detém o mutex", windows, t => {
-  const raiz = instalacaoTemporaria(t);
-  copyFileSync("scripts/abrir-painel.ps1", join(raiz, "abrir-painel.ps1"));
-  const saida = executarPS(raiz, String.raw`
+describe("Atualização e atalho", { concurrency: true }, () => {
+  // Os POSTs compartilham o estado do atualizador. Serializar apenas os testes HTTP.
+  describe("HTTP", { concurrency: false }, () => {
+    test("GET /api/atualizacao informa versão disponível ou atualizada", testarConsulta);
+    test("POST /api/atualizacao/aplicar rejeita payload não-ZIP sem encerrar o servidor", testarPacoteInvalido);
+    test("POST /api/atualizacao/aplicar valida ZIP, cria backup, dispara script e encerra limpo", testarAplicacao);
+  });
+  const windows = { skip: process.platform !== "win32" };
+  test("atalho encerra sem abrir processos quando outro processo detém o mutex", windows, testarMutex);
+  test("atalho filtra processos e restaura a janela minimizada sem abrir outra", windows, testarJanela);
+  test("atalho no PowerShell 5.1 aguarda a porta e evita iniciar duas vezes", windows, testarPorta);
+});
+
+async function testarMutex(t) {
+  const { raiz, mutex } = instalacaoTemporaria(t);
+  const saida = await executarPS(raiz, String.raw`
     $ErrorActionPreference = 'Stop'
-    $mutex = [Threading.Mutex]::new($false, 'Local\BalcaoOS_Launcher')
+    $mutex = [Threading.Mutex]::new($false, '${mutex}')
     if (-not $mutex.WaitOne(5000)) { throw 'mutex ocupado' }
     try {
         $codigo = 'function Start-Process { exit 42 }; & .\abrir-painel.ps1; exit $LASTEXITCODE'
@@ -170,12 +192,11 @@ test("atalho encerra sem abrir processos quando outro processo detém o mutex", 
     }
   `);
   assert.equal(saida.trim(), "ok");
-});
+}
 
-test("atalho filtra processos e restaura a janela minimizada sem abrir outra", windows, t => {
-  const raiz = instalacaoTemporaria(t);
-  copyFileSync("scripts/abrir-painel.ps1", join(raiz, "abrir-painel.ps1"));
-  const saida = executarPS(raiz, String.raw`
+async function testarJanela(t) {
+  const { raiz } = instalacaoTemporaria(t);
+  const saida = await executarPS(raiz, String.raw`
     $ErrorActionPreference = 'Stop'
     function Start-Process { throw 'abertura indevida' }
     Add-Type -AssemblyName System.Windows.Forms
@@ -206,14 +227,13 @@ test("atalho filtra processos e restaura a janela minimizada sem abrir outra", w
     }
   `);
   assert.equal(saida.trim(), "ok");
-});
+}
 
-test("atalho no PowerShell 5.1 aguarda a porta e evita iniciar duas vezes", windows, t => {
-  const raiz = instalacaoTemporaria(t);
-  copyFileSync("scripts/abrir-painel.ps1", join(raiz, "abrir-painel.ps1"));
+async function testarPorta(t) {
+  const { raiz } = instalacaoTemporaria(t);
   copyFileSync("scripts/iniciar-oculto.vbs", join(raiz, "iniciar-oculto.vbs"));
   // Porta efêmera real. Simular processos e liberar a porta só após uma espera.
-  const saida = executarPS(raiz, String.raw`
+  const saida = await executarPS(raiz, String.raw`
     $ErrorActionPreference = 'Stop'
     if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw 'PS 5.1' }
     $base = $PWD.Path
@@ -239,7 +259,11 @@ test("atalho no PowerShell 5.1 aguarda a porta e evita iniciar duas vezes", wind
         } elseif ($FilePath -eq "$env:SystemRoot\System32\wscript.exe") {
             if ($WindowStyle -ne 'Hidden' -or $ArgumentList -notcontains ('"{0}\iniciar-oculto.vbs"' -f $base)) { throw 'VBS' }
             Write-Host 'vbs'
-            return [Diagnostics.Process]::GetCurrentProcess()
+            return [pscustomobject]@{} | Add-Member ScriptMethod WaitForExit {
+                param($limite)
+                if ($limite -ne 250) { throw 'limite VBS' }
+                return $false
+            } -PassThru
         } elseif ($FilePath -eq "$base\runtime\node.exe") {
             if ($WindowStyle -ne 'Hidden' -or $WorkingDirectory -ne "$base\app" -or
                 $env:BALCAO_DATA_DIR -ne "$base\data" -or $ArgumentList -ne ('"{0}\app\dist\main.js"' -f $base)) { throw 'Node' }
@@ -262,7 +286,7 @@ test("atalho no PowerShell 5.1 aguarda a porta e evita iniciar duas vezes", wind
   assert.deepEqual(saida.trim().split(/\r?\n/), [
     "abriu-ativo", "abriu-iniciando", "vbs", "abriu-parado", "node", "abriu-direto"
   ]);
-});
+}
 
 test("ícones congelados têm estrutura SVG, PNG RGBA e ICO com 16 camadas", () => {
   assert.match(readFileSync("public/icone.svg", "utf8"), /<svg\b/);

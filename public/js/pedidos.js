@@ -414,6 +414,10 @@ for (const nome of ["open", "pedido.atualizado", "ticket.atualizado", "venda.cri
 for (const nome of ["open", "alerta.aberto", "alerta.visto"]) {
   eventos.addEventListener(nome, () => { void atualizarAlertas(); });
 }
+eventos.addEventListener("pedidos.limpos", () => {
+  void atualizarPedidos();
+  void atualizarAlertas();
+});
 eventos.addEventListener("configuracao.atualizada", () => { void carregarSom(); });
 eventos.addEventListener("open", () => { void carregarSom(); });
 

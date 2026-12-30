@@ -136,6 +136,7 @@ export async function carregarLista(selecionado, notificar = false) {
     lista.replaceChildren();
     lista.disabled = !tickets.length;
     if (!tickets.length) {
+      ticketAtualId = null;
       controles.replaceChildren();
       previa.replaceChildren();
       previa.classList.remove("is-change", "is-wide");
@@ -237,4 +238,5 @@ lista?.addEventListener("change", () => {
 
 eventos.addEventListener("open", () => { void carregarLista(ticketAtualId, false); });
 eventos.addEventListener("ticket.atualizado", () => { void carregarLista(ticketAtualId, false); });
+eventos.addEventListener("pedidos.limpos", () => { void carregarLista(null, false); });
 void carregarLista(null, false);

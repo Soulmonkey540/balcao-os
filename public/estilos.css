@@ -1277,6 +1277,52 @@ table.data-table {
   min-width: 0;
 }
 
+.cfg-divider {
+  border-top: 1px solid var(--border);
+}
+
+.cfg-cleanup-preview {
+  border: 1px solid var(--border);
+  background-color: var(--surface);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cfg-cleanup-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cfg-cleanup-stat {
+  border: 1px solid var(--border);
+  background-color: var(--bg);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cfg-cleanup-stat-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.cfg-cleanup-stat-val.is-danger {
+  color: var(--danger);
+}
+
+.cfg-cleanup-stat-val.is-ok {
+  color: var(--ok);
+}
+
 /* ==========================================================================
    QR Code & Log Operacional (em Configurações)
    ========================================================================== */

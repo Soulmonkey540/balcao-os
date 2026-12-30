@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -58,7 +58,7 @@ async function ambiente(t, modo_impressao = "aprovacao", remoteJid = "101@s.what
     t.mock.timers.tick(15000);
     await setImmediate();
   }
-  return { api, receber, origin, canal, get db() { return app.db; }, eventos: app.eventos,
+  return { pasta, api, receber, origin, canal, get db() { return app.db; }, eventos: app.eventos,
     async reiniciar() { await fechar(); await abrir(); } };
 }
 
@@ -222,4 +222,93 @@ test("LID sem telefone usa nome, mapeamento completa pedido e ticket e legado us
   }
   db.exec("UPDATE pedidos SET cliente_telefone=''; UPDATE sessoes SET cliente_telefone='', conversa='553832221234@s.whatsapp.net'");
   assert.equal((await api("pedidos/1")).telefone_cliente, "(38) 3222-1234");
+});
+
+const limpeza = "pedidos/limpeza";
+const previa = limpeza + "/previa";
+const porDias = { modo: "dias", dias: 1 };
+const concluidos = { modo: "concluidos" };
+
+test("limpeza por dias preserva venda, estoque e comprovante e remove cópias em cadeia", async t => {
+  const { api, receber, db, pasta, origin, eventos } = await ambiente(t, "automatico");
+  await receber(confirmar, "Confirmado");
+  await receber(trocar, "Trocar cola por guaraná");
+  for (const id of [2, 3]) await api("tickets/" + id + "/reimprimir", { chave_operacao: "r" + id }, 202);
+  db.exec("INSERT INTO produtos(nome,preco_centavos,estoque) VALUES ('Bebida',650,3)");
+  await api("vendas", { ...venda, imprimir: true, itens: [
+    { produto_id: 1, quantidade: 1, unitario_centavos: 650, baixar_estoque: true }
+  ] }, 201);
+  const consultar = () => ["vendas", "itens_venda", "movimentos", "produtos", "tickets WHERE tipo='venda'"]
+    .map(tabela => db.prepare("SELECT * FROM " + tabela).all());
+  const antes = consultar();
+  for (const registros of antes) assert.equal(registros.length, 1);
+  antes[0][0].pedido_id = null;
+  db.prepare("UPDATE pedidos SET criado_em=?").run(Date.now() - 86400000);
+  assert.equal((await api(previa, porDias)).total_pedidos, 0);
+  db.exec("UPDATE pedidos SET criado_em=criado_em-1");
+  assert.equal((await api(previa, porDias)).total_pedidos, 0);
+  assert.equal((await api(limpeza, { ...porDias, confirmar: true })).removidos, 0);
+  await api("alertas/1/visto", {}, 200, "PUT");
+  assert.deepEqual(await api(previa, porDias), { total_pedidos: 1, tickets_afetados: 4,
+    alteracoes_afetadas: 1, vendas_desvinculadas: 1, aguarda_aprovacao_ignorados: 0 });
+  await api(limpeza, porDias, 400);
+  await api(limpeza, { ...porDias, confirmar: true, extra: 1 }, 400);
+  db.exec("UPDATE tickets SET copia_de=4 WHERE id=3");
+  await api(limpeza, { ...porDias, confirmar: true }, 409);
+  assert.equal(db.prepare("SELECT pedido_id FROM vendas").pluck().get(), 1);
+  db.exec("UPDATE tickets SET copia_de=2 WHERE id=3");
+  const fluxo = (await fetch(origin + "/api/eventos")).text();
+  assert.deepEqual(await api(limpeza, { ...porDias, confirmar: true }), {
+    removidos: 1, tickets_removidos: 4, alteracoes_removidas: 1, vendas_desvinculadas: 1 });
+  eventos.encerrar();
+  assert.match(await fluxo, /event: pedidos\.limpos\ndata: {"removidos":1}/);
+  for (const tabela of ["pedidos", "alteracoes", "tickets WHERE pedido_id IS NOT NULL"]) {
+    assert.deepEqual(db.prepare("SELECT * FROM " + tabela).all(), []);
+  }
+  assert.deepEqual(consultar(), antes);
+  assert.deepEqual(db.pragma("foreign_key_check"), []);
+  assert.match(readFileSync(join(pasta, "logs", "balcao.log"), "utf8"), /pedidos_antigos_removidos/);
+});
+
+test("concluídos exige alerta visto, saída resolvida e corte opcional", async t => {
+  const { api, receber, db } = await ambiente(t, "automatico");
+  await receber(confirmar, "Confirmado");
+  await receber(trocar, "Trocar cola por guaraná");
+  assert.equal((await api(previa, concluidos)).total_pedidos, 0);
+  await api("alertas/1/visto", {}, 200, "PUT");
+  assert.equal((await api(previa, { ...concluidos, dias: 1 })).total_pedidos, 0);
+  db.exec("UPDATE tickets SET estado='falhou' WHERE id=2");
+  assert.equal((await api(previa, concluidos)).total_pedidos, 0);
+  db.exec("UPDATE tickets SET estado='enviado' WHERE id=2");
+  assert.equal((await api(previa, concluidos)).total_pedidos, 1);
+  assert.equal((await api(limpeza, { ...concluidos, confirmar: true })).removidos, 1);
+});
+
+test("protege aprovação e nunca remove fila, envio ou saída incerta", async t => {
+  const { api, receber, db } = await ambiente(t);
+  await receber(confirmar, "Confirmado");
+  db.exec("UPDATE pedidos SET criado_em=0");
+  for (const dados of [{}, { modo: "dias" }, { ...porDias, dias: 0 }, { ...porDias, dias: 3651 },
+    { ...concluidos, dias: 1.5 }, { ...concluidos, incluir_aguarda_aprovacao: 1 }]) await api(previa, dados, 400);
+  const incluir = { ...porDias, incluir_aguarda_aprovacao: true, confirmar: true };
+  assert.equal((await api(previa, porDias)).aguarda_aprovacao_ignorados, 1);
+  assert.equal((await api(limpeza, { ...porDias, confirmar: true })).removidos, 0);
+  assert.equal((await api(limpeza, { ...incluir, modo: "concluidos" })).removidos, 0);
+  for (const estado of ["fila", "enviando", "incerto"]) {
+    db.prepare("UPDATE tickets SET estado=?").run(estado);
+    assert.equal((await api(limpeza, incluir)).removidos, 0);
+  }
+  db.exec("UPDATE tickets SET estado='aguarda_aprovacao'");
+  assert.equal((await api(limpeza, incluir)).removidos, 1);
+});
+
+test("limpeza na inicialização depende dos dias configurados", async t => {
+  const a = await ambiente(t, "automatico");
+  await a.receber(confirmar, "Confirmado");
+  a.db.exec("UPDATE pedidos SET criado_em=0");
+  await a.reiniciar();
+  assert.equal((await a.api("pedidos")).length, 1);
+  await a.api("configuracao", { limpeza_pedidos_dias: 1 }, 200, "PATCH");
+  await a.reiniciar();
+  assert.deepEqual(await a.api("pedidos"), []);
 });
