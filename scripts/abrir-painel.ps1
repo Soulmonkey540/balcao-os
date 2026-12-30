@@ -1,5 +1,7 @@
 ﻿param(
-    [string]$Url = 'http://localhost:3000/'
+    [string]$Url = 'http://localhost:3000/',
+    [string]$TituloJanela = 'BalcãoOS',
+    [string[]]$ProcessosNavegador = @('msedge', 'chrome', 'chromium', 'brave')
 )
 $ErrorActionPreference = 'Stop'
 $raiz = $PSScriptRoot
@@ -65,8 +67,6 @@ function Aguardar-Painel {
     }
 }
 
-if (-not (Aguardar-Painel)) { exit 1 }
-
 function Resolver-Navegador {
     param(
         [string]$Comando,
@@ -115,12 +115,126 @@ $candidatos = @(
 
 $argApp = if ($Url -match '\s') { "--app=`"$Url`"" } else { "--app=$Url" }
 
-foreach ($item in $candidatos) {
-    $exe = Resolver-Navegador -Comando $item.Comando -Caminhos $item.Caminhos
-    if ($exe) {
-        Start-Process -FilePath $exe -ArgumentList @($argApp) | Out-Null
-        exit 0
+function Aguardar-Janela {
+    $tempo = [Diagnostics.Stopwatch]::StartNew()
+    while ($tempo.ElapsedMilliseconds -lt 5000) {
+        if ([BalcaoOS.LauncherJanela]::EncontrarJanela($TituloJanela, $ProcessosNavegador) -ne [IntPtr]::Zero) { return }
+        if ($tempo.ElapsedMilliseconds -gt 4900) { return }
+        [System.Threading.Thread]::Sleep(100)
     }
 }
 
-Start-Process -FilePath $Url | Out-Null
+$mutex = [System.Threading.Mutex]::new($false, 'Local\BalcaoOS_Launcher')
+$travaAdquirida = $false
+try {
+    try {
+        $travaAdquirida = $mutex.WaitOne(0)
+    } catch [System.Threading.AbandonedMutexException] {
+        $travaAdquirida = $true
+    }
+    if (-not $travaAdquirida) { exit 0 }
+
+    if (-not ('BalcaoOS.LauncherJanela' -as [type])) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace BalcaoOS {
+    public static class LauncherJanela {
+        const int SW_RESTORE = 9, SW_SHOW = 5;
+        delegate bool Callback(IntPtr janela, IntPtr dados);
+        [DllImport("user32.dll")] static extern bool EnumWindows(Callback callback, IntPtr dados);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextLength(IntPtr h);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder texto, int tamanho);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int comando);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern bool AttachThreadInput(uint origem, uint destino, bool anexar);
+        [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+
+        public static IntPtr EncontrarJanela(string tituloTrecho, string[] processosPermitidos) {
+            IntPtr encontrada = IntPtr.Zero;
+            EnumWindows(delegate(IntPtr janela, IntPtr dados) {
+                if (!IsWindowVisible(janela)) return true;
+                int tamanho = GetWindowTextLength(janela);
+                if (tamanho == 0) return true;
+                var texto = new StringBuilder(tamanho + 1);
+                GetWindowText(janela, texto, texto.Capacity);
+                if (texto.ToString().IndexOf(tituloTrecho, StringComparison.OrdinalIgnoreCase) < 0) return true;
+
+                uint pid;
+                if (GetWindowThreadProcessId(janela, out pid) == 0) return true;
+                try {
+                    using (Process p = Process.GetProcessById((int)pid)) {
+                        string nome = p.ProcessName;
+                        if (!Array.Exists(processosPermitidos, x => String.Equals(x, nome, StringComparison.OrdinalIgnoreCase))) return true;
+                    }
+                } catch (ArgumentException) { return true; }
+                  catch (InvalidOperationException) { return true; }
+                  catch (System.ComponentModel.Win32Exception) { return true; }
+                encontrada = janela;
+                return false;
+            }, IntPtr.Zero);
+            return encontrada;
+        }
+
+        public static void FocarJanela(IntPtr hWnd) {
+            ShowWindow(hWnd, IsIconic(hWnd) || !IsZoomed(hWnd) ? SW_RESTORE : SW_SHOW);
+            AllowSetForegroundWindow(unchecked((int)0xFFFFFFFF));
+            BringWindowToTop(hWnd);
+            if (SetForegroundWindow(hWnd)) return;
+
+            uint pid;
+            uint atual = GetCurrentThreadId();
+            uint foco = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+            uint alvo = GetWindowThreadProcessId(hWnd, out pid);
+            bool ligadoFoco = false, ligadoAlvo = false;
+            try {
+                ligadoFoco = foco != 0 && foco != atual && AttachThreadInput(atual, foco, true);
+                ligadoAlvo = alvo != 0 && alvo != atual && alvo != foco && AttachThreadInput(atual, alvo, true);
+                BringWindowToTop(hWnd);
+                SetForegroundWindow(hWnd);
+            } finally {
+                if (ligadoAlvo) AttachThreadInput(atual, alvo, false);
+                if (ligadoFoco) AttachThreadInput(atual, foco, false);
+            }
+        }
+
+        public static bool FocarExistente(string tituloTrecho, string[] processosPermitidos) {
+            IntPtr janela = EncontrarJanela(tituloTrecho, processosPermitidos);
+            if (janela == IntPtr.Zero) return false;
+            FocarJanela(janela);
+            // O Windows pode negar o foco. A janela ainda existe.
+            return true;
+        }
+    }
+}
+"@
+    }
+
+    if (-not (Aguardar-Painel)) { exit 1 }
+    if ([BalcaoOS.LauncherJanela]::FocarExistente($TituloJanela, $ProcessosNavegador)) { exit 0 }
+
+    foreach ($item in $candidatos) {
+        $exe = Resolver-Navegador -Comando $item.Comando -Caminhos $item.Caminhos
+        if ($exe) {
+            $proc = Start-Process -FilePath $exe -ArgumentList @($argApp) -PassThru
+            if ($null -ne $proc) { Aguardar-Janela }
+            exit 0
+        }
+    }
+
+    $proc = Start-Process -FilePath $Url -PassThru
+    if ($null -ne $proc) { Aguardar-Janela }
+} finally {
+    if ($travaAdquirida) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+}

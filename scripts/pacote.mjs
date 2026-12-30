@@ -143,8 +143,8 @@ try {
 
   prepararDicionarios();
   validarStaging(destino);
-  for (const nome of ["public/icone.svg", "public/icone.png", "scripts/balcao.ico"]) {
-    if (!existsSync(join(destino, nome))) throw new Error("Ícone ausente no staging: " + nome);
+  for (const nome of ["public/icone.svg", "public/icone.png", "scripts/balcao.ico", "scripts/abrir-painel.ps1"]) {
+    if (!existsSync(join(destino, nome))) throw new Error("Arquivo ausente no staging: " + nome);
   }
 
   const binarioSqlite = join(destino, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node");

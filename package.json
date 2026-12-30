@@ -1,6 +1,6 @@
 {
   "name": "balcao-os",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -18,7 +18,7 @@
     "build": "tsc",
     "release": "node scripts/pacote.mjs",
     "pretest": "npm run build",
-    "test": "node --test tests/db.test.mjs tests/http.test.mjs tests/catalogo.test.mjs tests/vendas.test.mjs tests/impressao.test.mjs tests/whatsapp.test.mjs tests/ia.test.mjs tests/pedidos.test.mjs tests/atualizacao.test.mjs"
+    "test": "node --test tests/db.test.mjs tests/http.test.mjs tests/catalogo.test.mjs tests/vendas.test.mjs tests/impressao.test.mjs tests/whatsapp.test.mjs tests/ia.test.mjs tests/pedidos.test.mjs tests/atualizacao.test.mjs tests/pacote.test.mjs"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "7.3.1",

@@ -254,6 +254,7 @@ $obrigatorios = @(
     'migrations\003_onboarding.sql',
     'migrations\004_cliente_telefone.sql',
     'scripts\balcao.ico',
+    'scripts\abrir-painel.ps1',
     'scripts\imprimir-raw.ps1',
     'scripts\preparar.mjs',
     'node_modules\better-sqlite3\build\Release\better_sqlite3.node'

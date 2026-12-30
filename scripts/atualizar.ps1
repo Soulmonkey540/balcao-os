@@ -59,6 +59,7 @@ try {
         'package.json', 'dist\main.js', 'public\index.html', 'public\apps\catalogo\index.html',
         'migrations\001_inicial.sql', 'migrations\002_corte.sql', 'migrations\003_onboarding.sql',
         'migrations\004_cliente_telefone.sql', 'scripts\balcao.ico',
+        'scripts\abrir-painel.ps1',
         'scripts\preparar.mjs', 'scripts\imprimir-raw.ps1', 'scripts\atualizar.ps1',
         'node_modules\better-sqlite3\build\Release\better_sqlite3.node'
     )) {
