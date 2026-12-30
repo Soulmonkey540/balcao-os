@@ -70,14 +70,20 @@ function evidencia(lote: Lote, sinal: RegExp): boolean {
 
 function confirmou(lote: Lote): boolean {
   const novas = lote.mensagens.filter(m => m.nova);
-  const textos = novas.filter(m => m.tipo === "texto").map(m => normal(m.conteudo));
-  if (textos.some(t => /\b(nao|nem|nunca|talvez|depende|desconsider\w*|deixa pra la)\b/.test(t))) return false;
+  const textos = novas.filter(m => m.tipo === "texto").map(m => ({
+    remetente: m.remetente,
+    texto: normal(m.conteudo).replace(/\bnao precisa (?:de )?(troco|sacola|talher|guardanapo|nota|embalagem)\b/g, "")
+  }));
+  if (textos.some(({ texto }) => /\b(nao|nem|nunca|talvez|depende|desconsider\w*|deixa pra la)\b/.test(texto))) return false;
   if (novas.some(m => m.tipo === "audio")) return true;
-  return textos.some(t => t.split(/(?<=[.!?])\s*/).some(frase => {
+  return textos.some(({ texto, remetente }) => texto.split(/(?<=[.!?])\s*/).some(frase => {
     if (/\?|\b(se(?! possivel\b)|poderia|quanto|sera que|gostaria de saber)\b/.test(frase)) return false;
     if (/\b(quero (saber|ver|consultar)|cardapio|menu|precos?|valor(?:es)?|orcamento)\b/.test(frase)) return false;
-    return /\b(confirmo|confirmad[oa]|fechad[oa]|fechou|combinado|pode (fechar|confirmar|mandar|enviar|preparar|fazer)|pedido aceito)\b/.test(frase) ||
-      /\b(quero|vou querer|manda|mande|envia|envie|prepara|separa)\s+\w|(?:^|\s)(pra|para) (entregar|retirar|entrega|retirada)\b/.test(frase);
+    if (/\b(confirmo|confirmad[oa]|fechad[oa]|fechou|combinado|pode (fechar|confirmar|mandar|enviar|preparar|fazer)|pedido aceito)\b/.test(frase)) return true;
+    if (remetente === "ATENDENTE") {
+      return /\b(blz|beleza|anotad[oa]|anotei|ok(?:ay)?|certo|certinho|show|perfeito|pode deixar|ja vai sair|vai sair|saindo|ja (?:estou |to |vou )?(?:fazendo|preparando|fazer|preparar|mandar|enviar)|em preparo|ta bom|tudo certo|tranquilo)\b/.test(frase);
+    }
+    return /\b(quero|vou querer|manda|mande|envia|envie|prepara|separa|vou pedir|vou levar|me ve|ve pra mim|faz|faca|coloca|poe|bota|pode ser)\s+\w|(?:^|\s)(pra|para) (entregar|retirar|entrega|retirada)\b/.test(frase);
   }));
 }
 

@@ -226,6 +226,57 @@ async function ambiente(t, enviar) {
   };
 }
 
+test("confirmações breves do atendente bastam após um item", () => {
+  const valor = retorno("pedido_confirmado", "Pastel de queijo");
+  for (const conteudo of ["blz", "anotado", "ok", "fechado", "já vai sair", "beleza", "ok?", "não confirmado"]) {
+    const dados = lote("1 pastel de queijo");
+    dados.mensagens.push({ id: 2, tipo: "texto", nova: true, remetente: "ATENDENTE", conteudo });
+    const negativa = ["ok?", "não confirmado"].includes(conteudo);
+    assert.equal(validar(valor, dados).acao, negativa ? "em_andamento" : "pedido_confirmado", conteudo);
+  }
+});
+
+test("pedido direto aceita dispensar acessórios e troco, mas respeita recusas", () => {
+  const valor = retorno("pedido_confirmado", "Pastel");
+  for (const inicio of ["vou pedir", "vou levar", "me vê", "vê pra mim", "faz", "faça", "coloca", "põe", "bota", "pode ser"]) {
+    assert.equal(validar(valor, lote(inicio + " um pastel, não precisa de troco")).acao, "pedido_confirmado", inicio);
+  }
+  for (const fim of ["não", "não vou pedir", "não confirma", "talvez", "depende", "desconsidera", "deixa pra lá"]) {
+    assert.equal(validar(valor, lote("Quero um pastel. Não precisa de sacola. " + fim)).acao, "em_andamento", fim);
+  }
+});
+
+for (const lotes of [1, 2]) {
+  test("pastel fora do catálogo sem dados opcionais gera um ticket em " + lotes + " lote(s)", async t => {
+    const valor = retorno("pedido_confirmado", "Pastel de queijo");
+    valor.confianca = "media";
+    valor.pedido.pagamento = "";
+    const chamadas = [];
+    const { sessoes, aguardar, db } = await ambiente(t, async (_, { body }) => {
+      chamadas.push(JSON.parse(body));
+      return resposta(chamadas.length < lotes ? retorno("em_andamento") : valor);
+    });
+    db.exec("UPDATE configuracao SET incluir_catalogo=1; INSERT INTO produtos(nome,preco_centavos,ativo) VALUES ('Suco',500,1)");
+    sessoes.receber({ type: "notify", messages: [mensagem("a", { conversation: "Bom dia, eu quero um pastel de queijo" })] });
+    if (lotes === 2) await aguardar();
+    sessoes.receber({ type: "notify", messages: [mensagem("b", { conversation: "Blz, confirmado" }, true)] });
+    await aguardar();
+    assert.equal(chamadas.length, lotes);
+    const { systemInstruction, contents } = chamadas.at(-1);
+    assert.equal(JSON.parse(contents[0].parts[0].text).catalogo, "Suco | R$ 5,00");
+    const instrucao = systemInstruction.parts[0].text;
+    assert.match(instrucao, /confirmação curta do ATENDENTE/);
+    assert.match(instrucao, /prefira pedido_confirmado/);
+    assert.match(instrucao, /Nunca extraia CPF ou dados de cartão/);
+    assert.deepEqual(db.prepare("SELECT atual_json FROM pedidos").pluck().all().map(JSON.parse), [valor.pedido]);
+    const tickets = db.prepare("SELECT previa FROM tickets").pluck().all();
+    assert.equal(tickets.length, 1);
+    const previa = JSON.parse(tickets[0]);
+    assert.deepEqual(Object.keys(previa).sort(), ["colunas", "linhas"]);
+    assert.ok(previa.linhas.some(l => l.texto.includes("1 x Pastel de queijo")));
+  });
+}
+
 test("DM lê chave, modelo e cardápio do SQLite ao terminar o debounce e salva o pedido", async t => {
   const logs = t.mock.method(console, "log", () => {});
   const chamadas = [];
