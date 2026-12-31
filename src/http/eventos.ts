@@ -20,6 +20,7 @@ export class Eventos {
     res.write(": conectado\n\n");
     this.clientes.add(res);
     const pulso = setInterval(() => res.write(": ativo\n\n"), 25000);
+    pulso.unref?.();
     res.once("close", () => {
       clearInterval(pulso);
       this.clientes.delete(res);

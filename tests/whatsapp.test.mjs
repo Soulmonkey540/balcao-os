@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { abrirSocket } from "../dist/whatsapp/baileys.js";
-import { readdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { ambiente as operacao, confirmar } from "./ambiente.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -21,7 +22,7 @@ const mensagem = (id, remoteJid = a, fromMe = false, message = { conversation: S
 const lote = (...messages) => ({ type: "notify", messages });
 
 async function ambiente(t) {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: inicio });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: inicio });
   const db = await abrirBanco(":memory:");
   const lotes = [];
   const criar = () => new Sessoes(db, valor => lotes.push(valor), () => assert.fail("Falha local"));
@@ -365,4 +366,203 @@ test("Baileys resolve LID com eventos e consulta assíncrona sem perder a sessã
   assert.deepEqual(db.prepare("SELECT cliente_telefone FROM sessoes ORDER BY id").pluck().all(),
     ["(38) 99999-9999", "(38) 3222-1234"]);
   assert.equal(db.prepare("SELECT count(*) FROM mensagens").pluck().get(), 2);
+});
+
+async function conectarSocket(t, ws) {
+  const ctx = await ambiente(t);
+  const pasta = mkdtempSync(join(tmpdir(), "balcao-auth-"));
+  const auth = join(pasta, "auth_baileys");
+  mkdirSync(auth);
+  writeFileSync(join(auth, "creds.json"), "ficticio");
+  const sockets = [], fechamentos = [], avisos = [];
+  const eventos = new Eventos();
+  t.mock.method(eventos, "status", (estado, mensagem) => avisos.push({ estado, mensagem }));
+  const baileys = {
+    useMultiFileAuthState: async () => ({ state: {} }),
+    DisconnectReason: { loggedOut: 401, connectionReplaced: 440 },
+    default: opcoes => {
+      assert.equal(opcoes.markOnlineOnConnect, false);
+      const socket = { ev: new EventEmitter(), ws, end: t.mock.fn(), logout: t.mock.fn(),
+        sendMessage: t.mock.fn(), sendPresenceUpdate: t.mock.fn(), readMessages: t.mock.fn() };
+      sockets.push(socket);
+      return socket;
+    }
+  };
+  const conexao = new Conexao(auth, async (p, a) => {
+    const fechar = await abrirSocket(p, a, baileys);
+    return (...args) => {
+      const fim = fechar(...args);
+      fechamentos.push(fim);
+      return fim;
+    };
+  }, ctx.sessoes, eventos);
+  t.after(async () => {
+    conexao.encerrar();
+    await setImmediate();
+    await Promise.all(fechamentos);
+    rmSync(pasta, { recursive: true, force: true });
+  });
+  conexao.conectar();
+  await setImmediate();
+  sockets[0].ev.emit("connection.update", { connection: "open" });
+  return { ...ctx, conexao, sockets, avisos, fechamentos, pasta, auth };
+}
+
+for (const codigo of [401, 440, "manual"]) test("desconexão " + codigo + " respeita credenciais e interrompe reconexão", async t => {
+  const { conexao, sockets, avisos, fechamentos, pasta, auth, tick } = await conectarSocket(t);
+  if (codigo === "manual") await conexao.desconectar();
+  else sockets[0].ev.emit("connection.update", { connection: "close",
+    lastDisconnect: { error: { output: { statusCode: codigo } } } });
+  await setImmediate();
+  await Promise.all(fechamentos);
+  tick(120000);
+  await setImmediate();
+  assert.equal(sockets.length, 1);
+  assert.equal(sockets[0].end.mock.callCount(), 1);
+  assert.equal(sockets[0].logout.mock.callCount(), Number(codigo === "manual"));
+  assert.equal(avisos.at(-1).estado, "desconectado");
+  assert.match(avisos.at(-1).mensagem, /QR Code/);
+  assert.equal(conexao.status().qr, false);
+  const rotacoes = readdirSync(pasta).filter(nome => nome.startsWith("auth_encerrada_"));
+  assert.equal(rotacoes.length, Number(codigo !== 440));
+  assert.deepEqual(readdirSync(auth), codigo === 440 ? ["creds.json"] : []);
+  const original = codigo === 440 ? auth : join(pasta, rotacoes[0]);
+  assert.equal(readFileSync(join(original, "creds.json"), "utf8"), "ficticio");
+});
+
+for (const modo of ["fechado", "sem pong", "com pong", "sem ws"]) test("watchdog passivo com transporte " + modo, async t => {
+  const ws = modo === "sem ws" ? undefined : new EventEmitter();
+  if (ws) {
+    ws.readyState = modo === "fechado" ? 3 : 1;
+    ws.ping = t.mock.fn(() => { if (modo === "com pong") ws.emit("pong"); });
+  }
+  const { conexao, sockets, tick, auth } = await conectarSocket(t, ws);
+  const primeiro = sockets[0];
+  tick(45000);
+  await setImmediate();
+  if (modo === "sem pong") {
+    tick(4999);
+    assert.equal(conexao.status().estado, "conectado");
+    tick(1);
+    await setImmediate();
+  }
+  const queda = modo === "fechado" || modo === "sem pong";
+  assert.equal(conexao.status().estado, queda ? "reconectando" : "conectado");
+  assert.equal(primeiro.end.mock.callCount(), Number(queda));
+  if (ws) {
+    assert.equal(ws.ping.mock.callCount(), Number(modo !== "fechado"));
+    assert.equal(ws.listenerCount("pong"), Number(!queda));
+  }
+  tick(1000);
+  await setImmediate();
+  assert.equal(sockets.length, queda ? 2 : 1);
+  assert.equal(primeiro.ev.listenerCount("messages.upsert"), Number(!queda));
+  assert.deepEqual(readdirSync(auth), ["creds.json"]);
+  for (const metodo of ["logout", "sendMessage", "sendPresenceUpdate", "readMessages"]) {
+    assert.equal(primeiro[metodo].mock.callCount(), 0);
+  }
+});
+
+test("sincronização na abertura e reconexão aceita 600 s e recusa 601 s sem recuperar histórico anterior ao boot", async t => {
+  const { sessoes, tick, lotes, db } = await ambiente(t);
+  const atrasada = (id, segundos) => ({ ...mensagem(id), messageTimestamp: Date.now() / 1000 - segundos });
+  sessoes.aoConectar();
+  sessoes.receber(lote(atrasada("anterior", 1), mensagem("agora")));
+  for (const fase of ["abertura", "reconexao"]) {
+    tick(700000);
+    sessoes.aoConectar();
+    sessoes.receber(lote(atrasada(fase + "-velha", 601), atrasada(fase, 600), atrasada(fase + "-nova", 3)));
+    tick(15000);
+  }
+  assert.deepEqual(lotes.at(-1).mensagens.map(m => m.conteudo),
+    ["agora", "abertura", "abertura-nova", "reconexao", "reconexao-nova"]);
+  assert.equal(db.prepare("SELECT count(*) FROM pedidos").pluck().get(), 0);
+});
+
+test("message_id persiste entre reinícios e deduplica LID e telefone sem confundir clientes", async t => {
+  const { sessoes, db, criar } = await ambiente(t);
+  const pn = "5538999999999@s.whatsapp.net", outro = "5538999999998@s.whatsapp.net";
+  const enviar = (s, jid) => s.receber(lote(mensagem("mesmo", jid)));
+  enviar(sessoes, b);
+  enviar(sessoes, b);
+  sessoes.registrarMapeamento(b, pn);
+  sessoes.encerrar();
+  const nova = criar();
+  t.after(() => nova.encerrar());
+  enviar(nova, pn);
+  enviar(nova, b);
+  enviar(nova, outro);
+  const rows = db.prepare("SELECT conversa, message_id FROM mensagens JOIN sessoes ON sessoes.id=sessao_id ORDER BY mensagens.id").all();
+  assert.deepEqual(rows, [{ conversa: b, message_id: "mesmo" }, { conversa: outro, message_id: "mesmo" }]);
+});
+
+test("áudios e anexos têm limites e são liberados ao encerrar", async t => {
+  const { sessoes } = await ambiente(t);
+  t.mock.method(console, "log", () => {});
+  sessoes.receber(lote(...Array.from({ length: 501 }, (_, i) =>
+    mensagem(i, i + "@lid", false, { imageMessage: {} }))));
+  assert.equal(sessoes.anexosVistos.size, 500);
+  assert.equal(sessoes.anexosPendentes.size, 500);
+  sessoes.receber(lote(...Array.from({ length: 13 }, (_, i) =>
+    mensagem(i, a, false, { audioMessage: { mimetype: "audio/ogg", mediaKey: Buffer.alloc(32) } }))));
+  assert.deepEqual([...sessoes.midias(1).keys()], Array.from({ length: 12 }, (_, i) => i + 2));
+  sessoes.encerrar();
+  for (const mapa of [sessoes.midias(1), sessoes.anexosVistos, sessoes.anexosPendentes, sessoes.tempos]) {
+    assert.equal(mapa.size, 0);
+  }
+});
+
+const anexos = { imagem: { imageMessage: {} }, pdf: { documentMessage: { mimetype: "application/pdf" } } };
+for (const [antes, depois] of [["imagem", "pdf"], ["pdf", "imagem"]]) {
+  test("Pix " + antes + " pendente e " + depois + " após confirmação, sem mensagem fantasma", async t => {
+    const { api, db, receber, canal, origin, eventos } = await operacao(t);
+    const anexo = (id, tipo, fromMe = false) => canal.mensagens(lote(mensagem(id, a, fromMe, anexos[tipo])));
+    const conferir = async tipo => {
+      assert.deepEqual(db.prepare("SELECT anexo_recebido, anexo_tipo FROM sessoes").get(),
+        { anexo_recebido: 1, anexo_tipo: tipo });
+      for (const p of [(await api("pedidos"))[0], await api("pedidos/1")]) {
+        assert.equal(p.anexo_recebido, true);
+        assert.equal(p.anexo_tipo, tipo);
+      }
+    };
+    anexo("antes", antes);
+    assert.equal(db.prepare("SELECT count(*) FROM sessoes").pluck().get(), 0);
+    assert.equal(db.prepare("SELECT count(*) FROM mensagens").pluck().get(), 0);
+    await receber(confirmar, "Confirmado");
+    await conferir(antes);
+    const fluxo = (await fetch(origin + "/api/eventos")).text();
+    anexo("depois", depois);
+    anexo("depois", depois);
+    anexo("enviado", antes, true);
+    await conferir(depois);
+    assert.equal(db.prepare("SELECT count(*) FROM mensagens").pluck().get(), 1);
+    canal.mensagens(lote(mensagem("legenda", a, false, { documentWithCaptionMessage: { message: {
+      documentMessage: { fileName: "pix.PDF", caption: "Segue o comprovante" }
+    } } })));
+    await conferir("pdf");
+    assert.deepEqual(db.prepare("SELECT conteudo FROM mensagens ORDER BY id").pluck().all(),
+      ["Confirmado", "Segue o comprovante"]);
+    assert.equal((await api("tickets")).length, 1);
+    eventos.encerrar();
+    const sse = await fluxo;
+    assert.equal(sse.match(/event: pedido\.atualizado\ndata: {"pedido_id":1,"estado":"confirmado"}/g)?.length, 2);
+    assert.doesNotMatch(sse, /comprovante|pix\.PDF/);
+  });
+}
+
+test("o comprovante de um pedido não aparece em outros pedidos da mesma sessão", async t => {
+  const { api, receber, canal } = await operacao(t);
+  await receber(confirmar, "Confirmado");
+  await receber(confirmar, "Outro pedido confirmado");
+  canal.mensagens(lote(mensagem("pix", a, false, anexos.imagem)));
+  await receber(confirmar, "Outro pedido confirmado");
+  const lista = await api("pedidos");
+  assert.deepEqual(lista.map(p => [p.id, p.anexo_recebido, p.anexo_tipo]), [
+    [3, false, ""], [2, true, "imagem"], [1, false, ""]
+  ]);
+  for (const p of lista) {
+    const detalhe = await api("pedidos/" + p.id);
+    assert.equal(detalhe.anexo_recebido, p.anexo_recebido);
+    assert.equal(detalhe.anexo_tipo, p.anexo_tipo);
+  }
 });

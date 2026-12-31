@@ -92,6 +92,27 @@ export function limparPedidosAntigos(db: Database.Database, dados: unknown, log?
   return resultado;
 }
 
+export function removerPedido(db: Database.Database, id: number, log?: Log) {
+  const resultado = db.transaction(() => {
+    if (!db.prepare("SELECT id FROM pedidos WHERE id = ?").get(id)) throw new ErroPedido(404);
+    const alertas_removidos = db.prepare<[number], number>(
+      "SELECT id FROM alteracoes WHERE pedido_id = ? AND vista_em IS NULL").pluck().all(id);
+    const venda_preservada = db.prepare("UPDATE vendas SET pedido_id = NULL WHERE pedido_id = ?").run(id).changes > 0;
+    const filtro = "pedido_id = ? OR alteracao_id IN (SELECT id FROM alteracoes WHERE pedido_id = ?)";
+    // Zerar copia_de nas próprias cópias violaria ux_ticket_original e ux_ticket_mudanca.
+    // Desvincular só referências externas e excluir a cadeia inteira na mesma instrução.
+    db.prepare(`WITH alvos AS (SELECT id FROM tickets WHERE ${filtro})
+      UPDATE tickets SET copia_de = NULL
+      WHERE copia_de IN (SELECT id FROM alvos) AND id NOT IN (SELECT id FROM alvos)`).run(id, id);
+    const tickets_removidos = db.prepare(`DELETE FROM tickets WHERE ${filtro}`).run(id, id).changes;
+    const alteracoes_removidas = db.prepare("DELETE FROM alteracoes WHERE pedido_id = ?").run(id).changes;
+    db.prepare("DELETE FROM pedidos WHERE id = ?").run(id);
+    return { removido: true, pedido_id: id, tickets_removidos, alteracoes_removidas, venda_preservada, alertas_removidos };
+  }).immediate();
+  log?.("pedido_removido");
+  return resultado;
+}
+
 export function agendarLimpezaPedidos(db: Database.Database, log?: Log, eventos?: Pick<Eventos, "pedidosLimpos">,
                                      opcoes: { verificacaoMs?: number } = {}) {
   function executarAgora(): void {

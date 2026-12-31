@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import type { Log } from "../logs.js";
 import { ErroCatalogo, registrarMovimento, validarCampos } from "./estoque.js";
 
 export interface Produto {
@@ -15,20 +16,74 @@ function normalizar(texto: string): string {
   return texto.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 }
 
+export function chaveProduto(nome: string): string {
+  return nome.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+}
+
 function publico(produto: Produto) {
   return { ...produto, ativo: Boolean(produto.ativo) };
 }
 
 const colunas = "id, nome, codigo, preco_centavos, estoque, estoque_minimo, ativo";
 
+export function alternarDisponibilidade(db: Database.Database, id: number, dados: unknown, log?: Log) {
+  if (!dados || typeof dados !== "object" || Array.isArray(dados) ||
+      (Object.getPrototypeOf(dados) !== Object.prototype && Object.getPrototypeOf(dados) !== null) ||
+      Reflect.ownKeys(dados).some(k => k !== "ativo")) throw new ErroCatalogo(400);
+  const definir = "ativo" in dados;
+  const ativo = definir ? dados.ativo : undefined;
+  if (definir && typeof ativo !== "boolean") throw new ErroCatalogo(400);
+  const resultado = db.transaction(() => {
+    const anterior = db.prepare<[number], { ativo: number }>("SELECT ativo FROM produtos WHERE id = ?").get(id);
+    if (!anterior) throw new ErroCatalogo(404, "Produto não encontrado.");
+    const novoAtivo = ativo === undefined ? 1 - anterior.ativo : Number(ativo);
+    const atualizado = db.prepare<[number, number], Produto>(
+      `UPDATE produtos SET ativo = ? WHERE id = ? RETURNING ${colunas}`).get(novoAtivo, id)!;
+    return { produto: publico(atualizado), mudou: anterior.ativo !== novoAtivo };
+  }).immediate();
+  if (resultado.mudou) log?.("produto_disponibilidade_alterada");
+  return resultado;
+}
+
+export function registrarHistoricoAvulso(db: Database.Database, nomeBruto: string, precoCentavos: number,
+                                         produtoId: number | null, agora = Date.now()): void {
+  const nome = nomeBruto.trim();
+  const norm = chaveProduto(nome);
+  if (!nome || !norm) return;
+  db.prepare(`INSERT INTO itens_avulsos_historico
+    (nome, nome_normalizado, ultimo_preco_centavos, ocorrencias, produto_id, criado_em, atualizado_em)
+    VALUES (?, ?, ?, 1, ?, ?, ?)
+    ON CONFLICT(nome_normalizado) DO UPDATE SET
+      nome = excluded.nome,
+      ultimo_preco_centavos = CASE WHEN excluded.ultimo_preco_centavos > 0
+        THEN excluded.ultimo_preco_centavos ELSE ultimo_preco_centavos END,
+      ocorrencias = ocorrencias + 1,
+      produto_id = coalesce(excluded.produto_id, produto_id),
+      atualizado_em = excluded.atualizado_em`).run(nome, norm, precoCentavos, produtoId, agora, agora);
+}
+
+export function listarAvulsosHistorico(db: Database.Database) {
+  return db.prepare<[], {
+    id: number; nome: string; nome_normalizado: string; ultimo_preco_centavos: number;
+    ocorrencias: number; produto_id: number | null; criado_em: number; atualizado_em: number;
+  }>(`SELECT id, nome, nome_normalizado, ultimo_preco_centavos, ocorrencias, produto_id, criado_em, atualizado_em
+    FROM itens_avulsos_historico ORDER BY atualizado_em DESC, id DESC LIMIT 100`).all();
+}
+
 export function listar(db: Database.Database, busca: unknown = "", ativos: unknown = "1") {
   if (typeof busca !== "string" || (ativos !== "0" && ativos !== "1")) throw new ErroCatalogo();
   const termo = normalizar(busca.trim());
-  const produtos = db.prepare<[number], Produto>(
-    `SELECT ${colunas} FROM produtos WHERE ativo >= ? ORDER BY nome COLLATE NOCASE, id`
-  ).all(Number(ativos));
-  return produtos.filter(p => normalizar(p.nome).includes(termo) ||
-    normalizar(p.codigo ?? "").includes(termo)).map(publico);
+  const filtro = ativos === "1" ? "WHERE ativo = 1" : "";
+  const produtos = db.prepare<[], Produto>(
+    `SELECT ${colunas} FROM produtos ${filtro} ORDER BY nome COLLATE NOCASE, id`
+  ).iterate();
+  const resultado = [];
+  for (const p of produtos) {
+    if (!termo || normalizar(p.nome).includes(termo) || normalizar(p.codigo ?? "").includes(termo)) {
+      resultado.push(publico(p));
+    }
+  }
+  return resultado;
 }
 
 function inteiro(valor: unknown): number {

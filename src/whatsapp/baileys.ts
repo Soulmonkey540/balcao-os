@@ -1,6 +1,7 @@
 import { mkdir, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { pino } from "pino";
+import type { BaileysEventMap } from "@whiskeysockets/baileys";
 import type { Abrir } from "./conexao.js";
 import { descartar, motivoColetivo } from "./entrada.js";
 
@@ -32,24 +33,69 @@ export async function abrirSocket(pasta: string, avisos: Parameters<Abrir>[1],
       return Boolean(motivo);
     }
   });
+  const ws = socket.ws as unknown as {
+    readyState?: number; isOpen?: boolean; ping?: () => void;
+    socket?: { ping?: () => void };
+    on?: (ev: string, fn: () => void) => void;
+    off?: (ev: string, fn: () => void) => void;
+    removeListener?: (ev: string, fn: () => void) => void;
+  } | undefined;
+  const remover: (() => void)[] = [];
+  let ultimaAtividade = Date.now();
+  let resposta: ((ativa: boolean) => void) | undefined;
+  function atividade(): void {
+    ultimaAtividade = Date.now();
+    resposta?.(true);
+  }
+  if (ws && typeof ws === "object" && avisos.sonda) {
+    for (const evento of ["message", "pong"]) {
+      ws.on?.(evento, atividade);
+      remover.push(() => (ws.off ?? ws.removeListener)?.call(ws, evento, atividade));
+    }
+    avisos.sonda(async () => {
+      if ((typeof ws.readyState === "number" && ws.readyState !== 1) || ws.isOpen === false) return false;
+      // A versão instalada encaminha pong pelo wrapper e expõe ping no WebSocket interno.
+      const transporte = ws.ping ? ws : ws.socket;
+      if (!transporte?.ping || Date.now() - ultimaAtividade < 30_000) return true;
+      return new Promise<boolean>(resolve => {
+        const limite = setTimeout(() => concluir(false), 5000);
+        limite.unref?.();
+        function concluir(ativa: boolean): void {
+          clearTimeout(limite);
+          resposta = undefined;
+          resolve(ativa);
+        }
+        resposta = concluir;
+        try { transporte.ping?.(); } catch { concluir(false); }
+      });
+    });
+  }
+  function ouvir<K extends keyof BaileysEventMap>(nome: K, tratar: (dados: BaileysEventMap[K]) => void): void {
+    const listener = (dados: BaileysEventMap[K]) => {
+      atividade();
+      tratar(dados);
+    };
+    socket.ev.on(nome, listener);
+    remover.push(() => socket.ev.off?.(nome, listener));
+  }
   function mapear(contato: { lid?: string; id?: string; pn?: string; phoneNumber?: string; jid?: string }) {
     const lid = [contato.lid, contato.id].find(v => typeof v === "string" && v.endsWith("@lid"));
     const pn = [contato.pn, contato.phoneNumber, contato.jid, contato.id].find(extrairTelefoneJid);
     if (lid && pn) avisos.mapeamento?.(lid, pn);
   }
-  socket.ev.on("lid-mapping.update", mapear);
-  socket.ev.on("contacts.upsert", contatos => contatos.forEach(mapear));
-  socket.ev.on("contacts.update", contatos => contatos.forEach(mapear));
+  ouvir("lid-mapping.update", mapear);
+  ouvir("contacts.upsert", contatos => contatos.forEach(mapear));
+  ouvir("contacts.update", contatos => contatos.forEach(mapear));
   avisos.resolverLid?.(async lid => {
     try { return await socket.signalRepository?.lidMapping?.getPNForLID?.(lid) ?? undefined; }
     catch { return undefined; }
   });
   let gravacao = Promise.resolve();
-  socket.ev.on("creds.update", () => {
+  ouvir("creds.update", () => {
     gravacao = gravacao.then(saveCreds).catch(avisos.falha);
   });
-  socket.ev.on("messages.upsert", avisos.mensagens);
-  socket.ev.on("connection.update", ({ connection, qr, isNewLogin, lastDisconnect }) => {
+  ouvir("messages.upsert", avisos.mensagens);
+  ouvir("connection.update", ({ connection, qr, isNewLogin, lastDisconnect }) => {
     if (qr) avisos.qr(qr);
     if (isNewLogin) avisos.qr();
     if (connection === "open") {
@@ -63,18 +109,25 @@ export async function abrirSocket(pasta: string, avisos: Parameters<Abrir>[1],
       const erro = lastDisconnect?.error;
       const codigo = erro && "output" in erro ? erro.output.statusCode : undefined;
       if (codigo === DisconnectReason.restartRequired) console.log("[WA] reiniciando após pareamento (515)");
-      avisos.fechada(codigo === DisconnectReason.loggedOut || codigo === DisconnectReason.badSession);
+      if (codigo === 401 || (codigo != null && codigo === DisconnectReason.loggedOut)) {
+        avisos.fechada({ codigo: 401, pararReconexao: true, limparSessao: true });
+      } else if (codigo === 500 || (codigo != null && codigo === DisconnectReason.badSession)) {
+        avisos.fechada({ codigo, pararReconexao: true, limparSessao: true });
+      } else if (codigo === 440 || (codigo != null && codigo === DisconnectReason.connectionReplaced)) {
+        avisos.fechada({ codigo: 440, pararReconexao: true, limparSessao: false });
+      } else avisos.fechada({ codigo, pararReconexao: false, limparSessao: false });
     }
   });
-  return async (logout: boolean) => {
-    if (logout) {
+  return async (limparSessao: boolean, chamarLogout = limparSessao) => {
+    resposta?.(false);
+    for (const retirar of remover) retirar();
+    if (chamarLogout) {
       try { await socket.logout?.(); } catch { /* Socket já encerrado. */ }
     }
-    await socket.end(undefined);
-    await gravacao;
-    if (logout) {
-      // Preserva as chaves antigas sem reutilizá-las no próximo pareamento.
-      await rotacionarAuth(pasta);
+    try { await socket.end(undefined); }
+    finally {
+      await gravacao;
+      if (limparSessao) await rotacionarAuth(pasta);
     }
   };
 }

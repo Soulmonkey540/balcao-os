@@ -11,9 +11,12 @@ const chkBaixa = buscar("#chkBaixaEstoque");
 const diaInput = buscar("#dia");
 const vendasNotice = buscar("#vendasNotice");
 const vendasTbody = buscar("#vendasTbody");
+const btnFechamentoCaixa = buscar("#btnFechamentoCaixa");
+const btnFechamentoVendas = buscar("#btnFechamentoVendas");
 
 const itens = [];
 const chavesReimpressao = new Map();
+const chavesFechamento = new Map();
 let vinculo = null;
 let pendente = null;
 let enviando = false;
@@ -93,6 +96,12 @@ export async function importar(pedido) {
   itens.push(...importarItens(pedido.atual.itens, produtos));
   mostrarItens();
   mostrarTela("caixa");
+  const primeiroPrecoVazio = Array.from(listaItens.querySelectorAll("input.cmd-assoc-price"))
+    .find(el => !el.value.trim());
+  if (primeiroPrecoVazio) {
+    primeiroPrecoVazio.focus();
+    primeiroPrecoVazio.select();
+  }
 }
 
 function sincronizarBaixaGeral() {
@@ -181,6 +190,12 @@ function linhaAssociacao(item, subtotalEl) {
     });
     label.append(chk, "Baixar estoque");
     wrap.append(label);
+  } else {
+    wrap.append(criar(
+      "span",
+      "Avulso — ao confirmar com preço > R$ 0,00, será salvo automaticamente no Estoque.",
+      "cmd-avulso-note"
+    ));
   }
 
   td.append(wrap);
@@ -246,9 +261,7 @@ function mostrarItens() {
     tr.append(tdNome, tdQtd, tdSub, tdDel);
     listaItens.append(tr);
 
-    if (item.importado || item.produto_id !== null) {
-      listaItens.append(linhaAssociacao(item, tdSub));
-    }
+    listaItens.append(linhaAssociacao(item, tdSub));
   });
 
   sincronizarBaixaGeral();
@@ -406,6 +419,54 @@ formulario.addEventListener("submit", async evento => {
     enviando = false;
     bloquear(Boolean(pendente));
   }
+});
+
+async function imprimirFechamento(origem, dia, avisoDestino, botao) {
+  if (!botao || botao.disabled) return;
+  botao.disabled = true;
+  const chaveMapa = origem + ":" + (dia || "hoje");
+  if (!chavesFechamento.has(chaveMapa)) {
+    chavesFechamento.set(chaveMapa, crypto.randomUUID());
+  }
+  const corpo = { chave_operacao: chavesFechamento.get(chaveMapa) };
+  if (dia) corpo.dia = dia;
+  avisar(avisoDestino, "Enviando fechamento de caixa para impressão…");
+  try {
+    const res = await fetch("/api/impressora/fechamento", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(corpo),
+      signal: AbortSignal.timeout(15000)
+    });
+    const dados = await res.json().catch(() => null);
+    if (res.ok || (res.status >= 400 && res.status < 500)) {
+      chavesFechamento.delete(chaveMapa);
+    }
+    if (res.ok && dados) {
+      avisar(avisoDestino, "Fechamento de caixa #" + dados.ticket_id + " enviado para impressão.");
+      registrarLog(
+        "INFO",
+        "Fechamento de caixa #" + dados.ticket_id + (dia ? " (" + dia + ")" : "") + " enviado para impressão."
+      );
+    } else if (res.status >= 400 && res.status < 500) {
+      avisar(avisoDestino, dados?.mensagem || "Não foi possível imprimir o fechamento de caixa.", "warn");
+    } else {
+      throw new Error();
+    }
+  } catch {
+    avisar(avisoDestino, "Sem confirmação do servidor. Clique novamente para repetir o fechamento.", "error");
+  } finally {
+    botao.disabled = false;
+  }
+}
+
+btnFechamentoCaixa?.addEventListener("click", () => {
+  void imprimirFechamento("caixa", undefined, resultado, btnFechamentoCaixa);
+});
+
+btnFechamentoVendas?.addEventListener("click", () => {
+  const dia = diaInput.value || undefined;
+  void imprimirFechamento("vendas", dia, vendasNotice, btnFechamentoVendas);
 });
 
 async function reimprimirComprovante(ticketId, botao) {

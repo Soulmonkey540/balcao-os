@@ -1,4 +1,7 @@
 import type Database from "better-sqlite3";
+import { chaveProduto, registrarHistoricoAvulso } from "../catalogo/produtos.js";
+import type { Log } from "../logs.js";
+import { camposCliente, comCliente, type DadosCliente } from "../whatsapp/telefone.js";
 import { comprovante } from "../impressao/tickets.js";
 import { textoSeguro } from "../impressao/escpos.js";
 import { randomUUID } from "node:crypto";
@@ -97,7 +100,32 @@ function gravarItens(db: Database.Database, venda: number, itens: Item[], agora:
   return saldos;
 }
 
-export function registrarVenda(db: Database.Database, dados: unknown) {
+function cadastrarAvulsos(db: Database.Database, itens: Item[], agora: number): number[] {
+  const avulsos = itens.filter((item): item is Item & { nome: string } =>
+    item.produto_id === null && item.unitario_centavos > 0 && !!item.nome);
+  if (!avulsos.length) return [];
+  const existentes = new Map<string, number>();
+  for (const p of db.prepare<[], { id: number; nome: string }>("SELECT id, nome FROM produtos").iterate()) {
+    existentes.set(chaveProduto(p.nome), p.id);
+  }
+  const inserir = db.prepare<[string, number], number>(`INSERT INTO produtos
+    (nome, codigo, preco_centavos, estoque, estoque_minimo, ativo) VALUES (?, NULL, ?, 0, 0, 1) RETURNING id`).pluck();
+  const produtosCriados: number[] = [];
+  for (const item of avulsos) {
+    const nomeBase = item.nome.split(" · ")[0]?.trim() || item.nome.trim();
+    const norm = chaveProduto(nomeBase);
+    if (!norm) continue;
+    if (!existentes.has(norm)) {
+      const novoId = inserir.get(nomeBase, item.unitario_centavos)!;
+      existentes.set(norm, novoId);
+      produtosCriados.push(novoId);
+    }
+    registrarHistoricoAvulso(db, nomeBase, item.unitario_centavos, existentes.get(norm) ?? null, agora);
+  }
+  return produtosCriados;
+}
+
+export function registrarVenda(db: Database.Database, dados: unknown, log?: Log) {
   campos(dados, ["chave_operacao", "pedido_id", "versao_pedido", "pagamento", "observacao", "imprimir", "itens"]);
   const pedido = dados.pedido_id == null ? null : inteiro(dados.pedido_id, 1);
   const versao = dados.versao_pedido === undefined ? undefined : inteiro(dados.versao_pedido);
@@ -114,7 +142,7 @@ export function registrarVenda(db: Database.Database, dados: unknown) {
   const itens = dados.itens.map(validarItem);
   const total_centavos = inteiro(itens.reduce((soma, item) => soma + item.quantidade * item.unitario_centavos, 0));
 
-  return db.transaction(() => {
+  const resultado = db.transaction(() => {
     const anterior = db.prepare<[string], Venda & { pedido_id: number | null; ticket_id: number | null }>(
       `SELECT id, pedido_id, pagamento, observacao, total_centavos,
         (SELECT id FROM tickets WHERE venda_id = vendas.id AND copia_de IS NULL) AS ticket_id
@@ -126,7 +154,7 @@ export function registrarVenda(db: Database.Database, dados: unknown) {
       const ticket = anterior.ticket_id ? { ticket_id: anterior.ticket_id } : {};
       return {
         venda: { id: anterior.id, total_centavos: anterior.total_centavos, ...ticket },
-        nova: false, saldos: new Map<number, number>()
+        nova: false, saldos: new Map<number, number>(), produtosCriados: [] as number[]
       };
     }
     if (pedido !== null) {
@@ -143,9 +171,12 @@ export function registrarVenda(db: Database.Database, dados: unknown) {
       (chave_operacao, pedido_id, pagamento, observacao, total_centavos, criada_em) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(chave, pedido, pagamento, observacao, total_centavos, agora).lastInsertRowid);
     const saldos = gravarItens(db, id, itens, agora);
+    const produtosCriados = cadastrarAvulsos(db, itens, agora);
     const ticket = imprimir ? { ticket_id: comprovante(db, { id, pagamento, observacao, total_centavos }, agora) } : {};
-    return { venda: { id, total_centavos, ...ticket }, nova: true, saldos };
+    return { venda: { id, total_centavos, ...ticket }, nova: true, saldos, produtosCriados };
   }).immediate();
+  if (resultado.produtosCriados.length) log?.("produto_avulso_cadastrado");
+  return resultado;
 }
 
 function dataLocal(data: Date): string {
@@ -177,7 +208,7 @@ export function resumoDiario(db: Database.Database, dia: unknown = dataLocal(new
   };
 }
 
-import { camposCliente, comCliente, type DadosCliente } from "../whatsapp/telefone.js";
+type ItemVenda = Omit<Item, "nome" | "baixar_estoque"> & { nome: string; baixar_estoque: boolean };
 
 export function listarVendasDia(db: Database.Database, dia: unknown = dataLocal(new Date())) {
   const intervalo = intervaloDia(dia);
@@ -194,22 +225,21 @@ export function listarVendasDia(db: Database.Database, dia: unknown = dataLocal(
       FROM vendas LEFT JOIN pedidos p ON p.id=vendas.pedido_id LEFT JOIN sessoes s ON s.id=p.sessao_id
       WHERE criada_em >= ? AND criada_em < ? ORDER BY criada_em DESC, vendas.id DESC`)
     .all(intervalo.inicio, intervalo.fim);
-  const itensConsulta = db.prepare<[number], {
-    produto_id: number | null;
-    nome: string;
-    quantidade: number;
-    unitario_centavos: number;
-    baixar_estoque: number;
-  }>(`SELECT produto_id, nome, quantidade, unitario_centavos, baixar_estoque
-      FROM itens_venda WHERE venda_id = ? ORDER BY id`);
+  const itens = db.prepare<[number, number], Item & { nome: string; venda_id: number }>(
+    `SELECT venda_id, produto_id, nome, quantidade, unitario_centavos, baixar_estoque
+      FROM itens_venda WHERE venda_id IN (SELECT id FROM vendas WHERE criada_em >= ? AND criada_em < ?)
+      ORDER BY venda_id, id`);
+  const porVenda = new Map<number, ItemVenda[]>();
+  for (const { venda_id, ...item } of itens.iterate(intervalo.inicio, intervalo.fim)) {
+    const grupo = porVenda.get(venda_id) ?? [];
+    grupo.push({ ...item, baixar_estoque: Boolean(item.baixar_estoque) });
+    porVenda.set(venda_id, grupo);
+  }
   return {
     dia: intervalo.dia,
     vendas: linhas.map(venda => ({
       ...comCliente(venda),
-      itens: itensConsulta.all(venda.id).map(item => ({
-        ...item,
-        baixar_estoque: Boolean(item.baixar_estoque)
-      }))
+      itens: porVenda.get(venda.id) ?? []
     }))
   };
 }

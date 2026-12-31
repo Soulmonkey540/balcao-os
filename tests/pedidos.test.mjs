@@ -1,66 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setImmediate } from "node:timers/promises";
-import { iniciar } from "../dist/main.js";
 import { exibirAlertas } from "../public/js/alertas.js";
-
-const confirmar = "pedido_confirmado", trocar = "alteracao_pos_pedido", cancelar = "cancelamento_pos_pedido";
-function resposta(acao) {
-  const nome = acao === confirmar ? "Cola" : "Guaraná";
-  const aviso = acao === trocar ? "Trocar cola por guaraná" : acao === cancelar ? "Cancelamento integral" : "";
-  const valor = { acao, confianca: "alta", resumo_curto: aviso || nome,
-    pedido: { nome_cliente: "", endereco: "", pagamento: "Pix", horario: "", observacoes: "",
-      itens: acao === cancelar ? [] : [{ nome, quantidade: 1, observacao: "" }] },
-    alteracao: { houve_troca: acao === trocar, aviso_operador: aviso, diferencas: aviso ? [aviso] : [] } };
-  return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(valor) }] } }] });
-}
-
-async function ambiente(t, modo_impressao = "aprovacao", remoteJid = "101@s.whatsapp.net") {
-  const pasta = mkdtempSync(join(tmpdir(), "Balcão integração "));
-  let app, origin, canal, acao, numero = 0;
-  async function api(rota, dados, status = 200, method = dados ? "POST" : "GET") {
-    const res = await fetch(origin + "/api/" + rota, {
-      method, headers: { origin, "Content-Type": "application/json" }, body: JSON.stringify(dados)
-    });
-    const valor = await res.json();
-    assert.equal(res.status, status, rota + " " + JSON.stringify(valor));
-    return valor;
-  }
-  async function fechar() {
-    app.eventos.encerrar();
-    await new Promise(resolve => app.servidor.close(resolve));
-  }
-  async function abrir() {
-    app = await iniciar(pasta, 0, async (_, avisos) => {
-      canal = avisos;
-      return async () => {};
-    }, { enviar: async () => resposta(acao) });
-    origin = "http://127.0.0.1:" + app.servidor.address().port;
-    await api("whatsapp/conectar", {}, 202);
-  }
-  await abrir();
-  t.after(async () => {
-    t.mock.timers.reset();
-    await fechar();
-    rmSync(pasta, { recursive: true, force: true });
-  });
-  await api("configuracao", { gemini_chave: "ficticia", gemini_modelo: "gemini-2.5-flash", modo_impressao }, 200, "PATCH");
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-  async function receber(tipo, texto, id = String(++numero)) {
-    acao = tipo;
-    canal.mensagens({ type: "notify", messages: [{
-      key: { id, remoteJid, fromMe: false }, pushName: "Maria",
-      messageTimestamp: Math.floor(Date.now() / 1000), message: { conversation: texto }
-    }] });
-    t.mock.timers.tick(15000);
-    await setImmediate();
-  }
-  return { pasta, api, receber, origin, canal, get db() { return app.db; }, eventos: app.eventos,
-    async reiniciar() { await fechar(); await abrir(); } };
-}
+import { ambiente, confirmar, trocar, cancelar } from "./ambiente.mjs";
 
 for (const modo of ["aprovacao", "automatico"]) test("dist, HTTP, SSE, troca e cancelamento em " + modo, async t => {
   const a = await ambiente(t, modo);
@@ -229,8 +172,9 @@ const previa = limpeza + "/previa";
 const porDias = { modo: "dias", dias: 1 };
 const concluidos = { modo: "concluidos" };
 
-test("limpeza por dias preserva venda, estoque e comprovante e remove cópias em cadeia", async t => {
-  const { api, receber, db, pasta, origin, eventos } = await ambiente(t, "automatico");
+async function pedidoComVendaECopias(t) {
+  const app = await ambiente(t, "automatico");
+  const { api, receber, db } = app;
   await receber(confirmar, "Confirmado");
   await receber(trocar, "Trocar cola por guaraná");
   for (const id of [2, 3]) await api("tickets/" + id + "/reimprimir", { chave_operacao: "r" + id }, 202);
@@ -243,6 +187,11 @@ test("limpeza por dias preserva venda, estoque e comprovante e remove cópias em
   const antes = consultar();
   for (const registros of antes) assert.equal(registros.length, 1);
   antes[0][0].pedido_id = null;
+  return { ...app, consultar, antes };
+}
+
+test("limpeza por dias preserva venda, estoque e comprovante e remove cópias em cadeia", async t => {
+  const { api, db, pasta, origin, eventos, consultar, antes } = await pedidoComVendaECopias(t);
   db.prepare("UPDATE pedidos SET criado_em=?").run(Date.now() - 86400000);
   assert.equal((await api(previa, porDias)).total_pedidos, 0);
   db.exec("UPDATE pedidos SET criado_em=criado_em-1");
@@ -311,4 +260,65 @@ test("limpeza na inicialização depende dos dias configurados", async t => {
   await a.api("configuracao", { limpeza_pedidos_dias: 1 }, 200, "PATCH");
   await a.reiniciar();
   assert.deepEqual(await a.api("pedidos"), []);
+});
+
+test("preço vem do SQLite e só nomes ativos inequívocos entram no total estimado", async t => {
+  const itens = ["PAO", "Café", "Suco", "Bolo"].map(nome => ({ nome, quantidade: 3, observacao: "" }));
+  const { api, receber, db } = await ambiente(t, undefined, undefined, { itens });
+  db.exec("INSERT INTO produtos(nome,preco_centavos,ativo) VALUES ('Pão',135,1),('Café',120,1),('CAFE',250,1),('Bolo',460,0)");
+  await receber(confirmar, "Confirmado");
+  const detalhe = await api("pedidos/1");
+  for (const p of [detalhe, (await api("pedidos"))[0]]) {
+    assert.equal(p.total_estimado_centavos, 405);
+    assert.equal(p.tem_avulso, true);
+    assert.equal(p.qtd_avulsos, 3);
+  }
+  assert.deepEqual(detalhe.atual.itens[0], { ...itens[0], avulso: false, produto_id: 1,
+    unitario_centavos: 135, subtotal_centavos: 405 });
+  for (const i of [1, 2, 3]) assert.deepEqual(detalhe.atual.itens[i], {
+    ...itens[i], avulso: true, produto_id: null, unitario_centavos: null, subtotal_centavos: null
+  });
+  const historico = await api("avulsos");
+  assert.deepEqual(historico.map(h => h.nome).sort(), ["Bolo", "Café", "Suco"]);
+  assert.ok(historico.every(h => h.produto_id === null && h.ultimo_preco_centavos === 0 && h.ocorrencias === 1));
+  assert.deepEqual(historico, db.prepare("SELECT * FROM itens_avulsos_historico ORDER BY id DESC").all());
+  db.exec("UPDATE produtos SET preco_centavos=210 WHERE id=1");
+  assert.equal((await api("pedidos/1")).total_estimado_centavos, 630);
+});
+
+test("DELETE sem corpo valida origem, remove pendente e responde 404 ao repetir", async t => {
+  const { api, origin, receber, db } = await ambiente(t);
+  await receber(confirmar, "Confirmado");
+  const rota = "pedidos/1";
+  const invalida = await fetch(origin + "/api/" + rota, { method: "DELETE", headers: { origin: "http://outra.invalid" } });
+  assert.equal(invalida.status, 400);
+  await api(rota, { extra: true }, 400, "DELETE");
+  assert.equal((await api("tickets/1")).estado, "aguarda_aprovacao");
+  assert.deepEqual(await api(rota, undefined, 200, "DELETE"), {
+    removido: true, pedido_id: 1, tickets_removidos: 1, alteracoes_removidas: 0, venda_preservada: false });
+  await api(rota, undefined, 404, "DELETE");
+  assert.deepEqual(await api("pedidos"), []);
+  assert.deepEqual(await api("tickets"), []);
+  assert.deepEqual(db.pragma("foreign_key_check"), []);
+});
+
+test("DELETE com JSON vazio limpa alerta e cópias, preserva a venda integral e publica eventos", async t => {
+  const { api, db, pasta, origin, eventos, consultar, antes } = await pedidoComVendaECopias(t);
+  assert.equal((await api("pedidos/1")).estado, "alterado");
+  assert.equal((await api("alertas")).length, 1);
+  assert.deepEqual(db.prepare("SELECT copia_de FROM tickets WHERE pedido_id=1 ORDER BY id").pluck().all(),
+    [null, null, 2, 3]);
+  const fluxo = (await fetch(origin + "/api/eventos")).text();
+  assert.deepEqual(await api("pedidos/1", {}, 200, "DELETE"), {
+    removido: true, pedido_id: 1, tickets_removidos: 4, alteracoes_removidas: 1, venda_preservada: true });
+  eventos.encerrar();
+  const sse = await fluxo;
+  assert.match(sse, /event: alerta\.visto\ndata: {"alerta_id":1}/);
+  assert.match(sse, /event: pedidos\.limpos\ndata: {"removidos":1}/);
+  assert.deepEqual(await api("pedidos"), []);
+  assert.deepEqual(await api("alertas"), []);
+  assert.deepEqual((await api("tickets")).map(t => t.tipo), ["venda"]);
+  assert.deepEqual(consultar(), antes);
+  assert.deepEqual(db.pragma("foreign_key_check"), []);
+  assert.match(readFileSync(join(pasta, "logs", "balcao.log"), "utf8"), /pedido_removido/);
 });

@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, readdirSync, writeFileSync, statSync } from "node:fs";
+import { once } from "node:events";
+import { abrirBanco } from "../dist/db/conexao.js";
+import { criarServidor } from "../dist/http/servidor.js";
+import { criarLog, LIMITE_LOG_BYTES } from "../dist/logs.js";
+import { criarDiagnostico } from "../dist/diagnostico.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { iniciar } from "../dist/main.js";
@@ -22,12 +27,15 @@ test("duas inicializações em disco com HTTP local e configuração preservada"
         body: JSON.stringify(dados)
       });
       for (const [pragma, valor] of Object.entries({
-        journal_mode: "wal", user_version: 6, foreign_keys: 1, busy_timeout: 5000
+        journal_mode: "wal", user_version: 7, foreign_keys: 1, busy_timeout: 5000
       })) assert.equal(db.pragma(pragma, { simple: true }), valor);
       assert.equal(db.prepare("SELECT count(*) FROM configuracao").pluck().get(), 1);
       for (const caminho of ["/", "/apps/catalogo"]) {
         const pagina = await fetch(origem + caminho, { redirect: "manual" });
         assert.equal(pagina.status, 200);
+        const csp = pagina.headers.get("content-security-policy");
+        assert.match(csp, /default-src 'self'/);
+        assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
         assert.match(await pagina.text(), /<h1>/);
       }
       assert.deepEqual(await (await fetch(origem + "/api/produtos")).json(), []);
@@ -46,6 +54,7 @@ test("duas inicializações em disco com HTTP local e configuração preservada"
         assert.equal((await patch({ nome_loja: "Loja fictícia", onboarding_concluido: true })).status, 200);
         assert.equal((await patch({ debounce_s: 13 }, "http://outra.invalid")).status, 400);
         for (const dados of [
+          { linhas_extras: -1 }, { linhas_extras: 13 }, { linhas_extras: 1.5 }, { remover_acentos: 2 },
           { limpeza_pedidos_dias: -1 }, { limpeza_pedidos_dias: 3651 }, { limpeza_pedidos_dias: 1.5 },
           { ia_nivel_rigor: "outro" }, { ia_nivel_rigor: null },
           { debounce_s: 16 }, { timeout_h: 2.5 }, { contexto_limite: "12" },
@@ -132,4 +141,84 @@ test("onboarding com campos opcionais vazios e cupom de teste em simulador", asy
   const statusFinal = await (await req("status")).json();
   assert.equal(statusFinal.primeiro_acesso, false);
   assert.equal(statusFinal.impressora.estado, "simulado");
+});
+
+test("diagnóstico mede desvio, usa cache, recorre ao HTTP com TLS inválido e rotaciona o log", async t => {
+  const pasta = mkdtempSync(join(tmpdir(), "balcao-relogio-"));
+  const db = await abrirBanco(":memory:");
+  const log = criarLog(pasta);
+  const arquivo = join(pasta, "logs", "balcao.log");
+  let agora = Date.UTC(2026, 0, 1), desvio = 120000, offline = false, tls = true;
+  const protocolos = [];
+  const diagnostico = criarDiagnostico(pasta, log, { agora: () => agora, enviar: async (url, opcoes) => {
+    protocolos.push([new URL(url).protocol, opcoes.method]);
+    if (offline || (!tls && url.startsWith("https:"))) throw new TypeError("Sem conexão");
+    return new Response(null, { headers: { date: new Date(agora - desvio).toUTCString() } });
+  } });
+  const servidor = criarServidor(db, log, undefined, undefined, undefined, undefined, undefined, diagnostico)
+    .listen(0, "127.0.0.1");
+  await once(servidor, "listening");
+  t.after(async () => {
+    await new Promise(resolve => servidor.close(resolve));
+    db.close();
+    rmSync(pasta, { recursive: true, force: true });
+  });
+  const origin = "http://127.0.0.1:" + servidor.address().port;
+  async function consultar(sufixo = "", status = 200) {
+    const res = await fetch(origin + "/api/diagnostico" + sufixo, sufixo === "/relogio" ? {
+      method: "POST", headers: { origin, "Content-Type": "application/json" }, body: "{}"
+    } : {});
+    assert.equal(res.status, status);
+    return res.json();
+  }
+  await consultar("?forcar=sim", 400);
+  const inicial = await consultar();
+  assert.equal(inicial.relogio.estado, "ok");
+  assert.equal(inicial.relogio.alerta_cmos, false);
+  assert.equal(inicial.relogio.diferenca_ms, 120000);
+  desvio = -121000;
+  tls = false;
+  assert.deepEqual(await consultar("?forcar=0"), inicial);
+  assert.deepEqual(protocolos, [["https:", "HEAD"]]);
+  const alerta = await consultar("?forcar=1");
+  assert.deepEqual(protocolos.slice(1), [["https:", "HEAD"], ["http:", "HEAD"]]);
+  assert.equal(alerta.relogio.estado, "desajustado");
+  assert.equal(alerta.relogio.alerta_cmos, true);
+  assert.equal(alerta.relogio.diferenca_ms, -121000);
+  assert.match(readFileSync(arquivo, "utf8"), /relogio_desajustado/);
+  assert.equal(alerta.logs.tamanho_bytes, statSync(arquivo).size);
+  offline = true;
+  const semRede = await consultar("/relogio");
+  assert.equal(semRede.relogio.estado, "indisponivel");
+  assert.equal(semRede.relogio.alerta_cmos, false);
+  assert.equal(semRede.relogio.diferenca_ms, null);
+  assert.equal(protocolos.length, 5);
+  writeFileSync(arquivo, Buffer.alloc(LIMITE_LOG_BYTES + 1));
+  const cache = await consultar();
+  assert.deepEqual(cache.relogio, semRede.relogio);
+  assert.deepEqual(cache.logs, { arquivo: "balcao.log", tamanho_bytes: 0,
+    limite_bytes: LIMITE_LOG_BYTES, arquivos_rotacionados: 1 });
+  assert.equal(statSync(arquivo + ".1").size, LIMITE_LOG_BYTES + 1);
+  assert.equal(protocolos.length, 5);
+  offline = false;
+  tls = true;
+  desvio = 0;
+  agora += 300000;
+  assert.equal((await consultar()).relogio.estado, "ok");
+  assert.equal(protocolos.length, 6);
+});
+
+test("CSP no painel, catálogo e módulos públicos sem JavaScript ou estilos inline", () => {
+  const scripts = readdirSync("public", { recursive: true }).filter(nome => nome.endsWith(".js"));
+  assert.ok(scripts.length > 0);
+  for (const nome of ["index.html", "apps/catalogo/index.html", ...scripts]) {
+    const fonte = readFileSync(join("public", nome), "utf8");
+    assert.doesNotMatch(fonte, /<[a-z][^>]*\s(?:on[a-z]+|style)\s*=/i, nome);
+    assert.doesNotMatch(fonte, /<style\b/i, nome);
+    const externos = fonte.replace(/<script\b[^>]*\ssrc\s*=\s*["']\/[^/"'][^"']*["'][^>]*>\s*<\/script\s*>/gi, "");
+    assert.doesNotMatch(externos, /<script\b/i, nome);
+    if (nome.endsWith(".js")) {
+      assert.doesNotMatch(fonte, /\.style\s*(?:\.|\[|=)|\.setAttribute\s*\(\s*["'](?:style|on[a-z]+)["']/i, nome);
+    }
+  }
 });

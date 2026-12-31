@@ -4,6 +4,10 @@ import { once } from "node:events";
 import { abrirBanco } from "../dist/db/conexao.js";
 import { criarServidor } from "../dist/http/servidor.js";
 import { Eventos } from "../dist/http/eventos.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { formatarCatalogoAtivo } from "../dist/ia/prompt.js";
+import { ambiente as operacao } from "./ambiente.mjs";
 
 async function ambiente(t) {
   const db = await abrirBanco(":memory:");
@@ -210,4 +214,25 @@ test("XLSX rejeita arquivo inválido, origem ausente, cabeçalhos e excesso de l
   const res = await importar(origem, grande);
   assert.equal(res.status, 413);
   assert.deepEqual(await res.json(), { erro: "arquivo_grande", mensagem: "O arquivo excede o limite de 5 MB." });
+});
+
+test("Esgotado hoje por PATCH e POST reflete imediatamente no cardápio do Gemini", async t => {
+  const { db, api, pasta } = await operacao(t);
+  await api("produtos", produto, 201);
+  const rota = "produtos/1/disponibilidade";
+  const conferir = ativo => {
+    assert.deepEqual(db.prepare("SELECT ativo, estoque FROM produtos").get(), { ativo, estoque: 3 });
+    assert.equal(formatarCatalogoAtivo(db).texto, ativo ? "Café | R$ 6,50 | A01" : "");
+  };
+  conferir(1);
+  await api(rota, { ativo: 0 }, 400, "PATCH");
+  await api("produtos/999/disponibilidade", {}, 404);
+  assert.equal((await api(rota, { ativo: false }, 200, "PATCH")).ativo, false);
+  conferir(0);
+  assert.deepEqual(await api("produtos"), []);
+  await api(rota, { ativo: false });
+  assert.equal((await api(rota, {})).ativo, true);
+  conferir(1);
+  const log = readFileSync(join(pasta, "logs", "balcao.log"), "utf8");
+  assert.equal(log.match(/produto_disponibilidade_alterada/g)?.length, 2);
 });

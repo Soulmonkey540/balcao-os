@@ -54,15 +54,18 @@
       <!-- TELA 1: PEDIDOS (EXPEDIÇÃO + INSPETOR DE TICKET) -->
       <section class="screen" id="screen-pedidos" aria-label="Pedidos recentes">
         <div class="pane orders-left">
-          <div class="toolbar">
-            <div class="toolbar-group">
+          <div class="toolbar toolbar-wrap">
+            <div class="toolbar-group toolbar-group-wrap">
               <input type="search" class="input search-orders" id="ordersSearch" placeholder="Buscar #, telefone, cliente ou resumo…" autocomplete="off" aria-label="Buscar pedidos">
               <button type="button" class="filter-btn active" data-order-filter="all">Todos</button>
               <button type="button" class="filter-btn" data-order-filter="neutral">Em andamento</button>
               <button type="button" class="filter-btn" data-order-filter="ok">Impressos</button>
               <button type="button" class="filter-btn" data-order-filter="danger">Trocas</button>
             </div>
-            <span class="mono text-muted text-sm" id="ordersCount">0 registros</span>
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-xs" id="btnSomNovoPedido" aria-pressed="true">Som pedidos: Ativo</button>
+              <span class="mono text-muted text-sm" id="ordersCount">0 registros</span>
+            </div>
           </div>
 
           <p id="aviso-pedidos" class="inline-notice" role="status"></p>
@@ -76,6 +79,7 @@
                 <col>
                 <col class="col-ord-pgto">
                 <col class="col-ord-status">
+                <col class="col-ord-acao">
               </colgroup>
               <thead>
                 <tr>
@@ -85,6 +89,7 @@
                   <th>Resumo</th>
                   <th>Pgto</th>
                   <th>Status</th>
+                  <th class="text-center" aria-label="Ações"></th>
                 </tr>
               </thead>
               <tbody id="pedidos"></tbody>
@@ -112,6 +117,8 @@
               <button type="button" class="btn btn-xs" id="btnSendToCaixa" hidden>Lançar no Caixa</button>
               <span class="mono text-ok text-sm" id="inspectorVendaTag" hidden></span>
             </div>
+
+            <div class="inspector-order-meta" id="inspectorOrderMeta" hidden></div>
 
             <p id="estado-ticket" class="inline-notice" role="status"></p>
             <p id="aviso-ticket" class="inline-notice" role="status"></p>
@@ -169,7 +176,10 @@
         <aside class="pane pane-bg caixa-right" aria-label="Comanda atual">
           <div class="pane-head">
             <span>Comanda Atual</span>
-            <button type="button" class="btn btn-xs" id="btnClearComanda">Limpar</button>
+            <div class="row-inline">
+              <button type="button" class="btn btn-xs" id="btnFechamentoCaixa">Imprimir Fechamento de Caixa</button>
+              <button type="button" class="btn btn-xs" id="btnClearComanda">Limpar</button>
+            </div>
           </div>
 
           <div class="comanda-vinculo" id="vinculoWrap" hidden>
@@ -255,11 +265,12 @@
           </div>
         </div>
 
-        <div class="toolbar">
-          <div class="toolbar-group">
+        <div class="toolbar toolbar-wrap">
+          <div class="toolbar-group toolbar-group-wrap">
             <label for="dia" class="text-muted text-sm">Data</label>
             <input type="date" class="input mono vendas-date" id="dia">
             <button type="button" class="btn btn-xs" id="hoje">Hoje</button>
+            <button type="button" class="btn btn-xs" id="btnFechamentoVendas">Imprimir Fechamento de Caixa</button>
             <span class="text-muted text-sm" id="resumo" role="status"></span>
           </div>
           <span class="inline-notice" id="vendasNotice" role="status"></span>
@@ -471,6 +482,15 @@
                     <input type="checkbox" name="corte"> Corte parcial após o avanço
                   </label>
                 </div>
+                <div class="field-grid-2 field-grid-center">
+                  <div class="field">
+                    <label for="cfgLinhasExtras">Linhas extras (LF) no fim do cupom (0–12 · 58 mm sem guilhotina)</label>
+                    <input type="number" class="input mono cfg-max-sm" id="cfgLinhasExtras" name="linhas_extras" min="0" max="12" step="1" value="0" required>
+                  </div>
+                  <label class="check-label">
+                    <input type="checkbox" name="remover_acentos"> Remover acentos / modo compatível (impressoras 58 mm genéricas)
+                  </label>
+                </div>
                 <div class="field-grid-2">
                   <div class="field">
                     <label for="cfgCabecalho">Cabeçalho do Ticket</label>
@@ -584,6 +604,25 @@
             <!-- Sistema & Diagnóstico -->
             <div class="cfg-section" data-cfg-section="sistema" hidden>
               <div class="cfg-title">Sistema &amp; Diagnóstico</div>
+              <div class="wa-card" id="diagCard">
+                <div class="wa-card-head">
+                  <strong class="cfg-subtitle">Saúde do Relógio (CMOS) &amp; Log Local</strong>
+                  <button type="button" class="btn btn-xs" id="btnCheckClock">Verificar Relógio Agora</button>
+                </div>
+                <div class="row-inline">
+                  <span class="dot dot-warn" id="diagRelogioDot"></span>
+                  <strong id="diagRelogioEstado">Consultando relógio…</strong>
+                </div>
+                <div class="mono text-muted text-sm" id="diagRelogioDetalhe"></div>
+                <div class="diag-cmos-alert" id="diagCmosAlerta" role="alert" hidden>
+                  <strong>Possível pilha CMOS fraca ou morta:</strong> o relógio do Windows está fora do horário esperado. Ajuste a data e a hora do Windows para evitar falhas de conexão e registros incorretos.
+                </div>
+                <div class="cfg-divider"></div>
+                <div class="field">
+                  <span class="kpi-label">Log local (balcao.log)</span>
+                  <div class="mono text-muted text-sm" id="diagLogResumo">Consultando log local…</div>
+                </div>
+              </div>
               <div class="wa-card">
                 <strong class="cfg-subtitle">Atualizações</strong>
                 <div class="upd-grid">

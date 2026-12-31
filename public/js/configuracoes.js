@@ -49,6 +49,13 @@ const updMeta = document.querySelector("#updMeta");
 const updStatus = document.querySelector("#updStatus");
 const updReleaseLink = document.querySelector("#updReleaseLink");
 
+const diagRelogioDot = document.querySelector("#diagRelogioDot");
+const diagRelogioEstado = document.querySelector("#diagRelogioEstado");
+const diagRelogioDetalhe = document.querySelector("#diagRelogioDetalhe");
+const diagCmosAlerta = document.querySelector("#diagCmosAlerta");
+const diagLogResumo = document.querySelector("#diagLogResumo");
+const btnCheckClock = document.querySelector("#btnCheckClock");
+
 const bvNomeLoja = document.querySelector("#bvNomeLoja");
 const bvGeminiChave = document.querySelector("#bvGeminiChave");
 const bvGeminiModelo = document.querySelector("#bvGeminiModelo");
@@ -73,6 +80,7 @@ let carregada = false;
 let previaLimpeza = null;
 let versaoPreviaLimpeza = 0;
 let limpezaEmAndamento = false;
+let versaoDiagnostico = 0;
 
 function normalizarNivelRigor(valor) {
   return Object.prototype.hasOwnProperty.call(DESCRICOES_RIGOR_IA, valor) ? valor : "equilibrado";
@@ -88,6 +96,105 @@ function normalizarDiasLimpezaAuto(valor) {
   const num = Number(valor);
   if (!Number.isInteger(num) || num < 0 || num > 3650) return 0;
   return num;
+}
+
+function normalizarLinhasExtras(valor) {
+  const num = Number(valor);
+  if (!Number.isInteger(num) || num < 0 || num > 12) return 0;
+  return num;
+}
+
+function lerLinhasExtrasFormulario() {
+  const campo = campos.linhas_extras;
+  if (!campo) return 0;
+  const bruto = campo.value.trim();
+  if (bruto === "") return NaN;
+  return Number(bruto);
+}
+
+function aplicarDotDiag(nivel) {
+  if (!diagRelogioDot) return;
+  diagRelogioDot.classList.remove("dot-ok", "dot-warn", "dot-danger");
+  diagRelogioDot.classList.add(nivel === "ok" ? "dot-ok" : nivel === "danger" ? "dot-danger" : "dot-warn");
+}
+
+function formatarKb(bytes) {
+  const valor = Number(bytes);
+  if (!Number.isFinite(valor) || valor < 0) return "0,0 KB";
+  return (valor / 1024).toFixed(1).replace(".", ",") + " KB";
+}
+
+function renderizarDiagnostico(dados) {
+  const relogio = dados?.relogio;
+  if (relogio && diagRelogioEstado && diagRelogioDetalhe) {
+    if (relogio.estado === "ok") {
+      aplicarDotDiag("ok");
+      diagRelogioEstado.textContent = "Relógio sincronizado";
+    } else if (relogio.estado === "desajustado") {
+      aplicarDotDiag("danger");
+      diagRelogioEstado.textContent = "Relógio desajustado";
+    } else {
+      aplicarDotDiag("warn");
+      diagRelogioEstado.textContent = "Verificação indisponível";
+    }
+
+    const partes = [];
+    if (typeof relogio.diferenca_minutos === "number" && Number.isFinite(relogio.diferenca_minutos) && relogio.estado !== "indisponivel") {
+      const min = Math.abs(relogio.diferenca_minutos);
+      partes.push("Diferença: " + min + (min === 1 ? " minuto" : " minutos"));
+    }
+    if (relogio.mensagem) partes.push(relogio.mensagem);
+    diagRelogioDetalhe.textContent = partes.join(" · ");
+
+    if (diagCmosAlerta) {
+      diagCmosAlerta.hidden = !relogio.alerta_cmos;
+    }
+  }
+
+  const logs = dados?.logs;
+  if (logs && diagLogResumo) {
+    const arquivo = logs.arquivo || "balcao.log";
+    const tamanho = formatarKb(logs.tamanho_bytes ?? 0);
+    const limiteKb = Math.round((Number(logs.limite_bytes ?? 1048576)) / 1024) + " KB";
+    const rotacionados = Number(logs.arquivos_rotacionados ?? 0);
+    diagLogResumo.textContent = arquivo + ": " + tamanho + " / " + limiteKb + " · " +
+      rotacionados + (rotacionados === 1 ? " arquivo rotacionado" : " arquivos rotacionados");
+  }
+}
+
+async function carregarDiagnostico(forcarRelogio = false) {
+  const atual = ++versaoDiagnostico;
+  if (forcarRelogio && btnCheckClock) {
+    btnCheckClock.disabled = true;
+    if (diagRelogioEstado) diagRelogioEstado.textContent = "Verificando relógio…";
+  }
+  try {
+    const dados = forcarRelogio
+      ? await fetchJson("diagnostico/relogio", {
+          method: "POST",
+          body: {},
+          signal: AbortSignal.timeout(15000)
+        })
+      : await fetchJson("diagnostico", {
+          signal: AbortSignal.timeout(10000)
+        });
+    if (atual !== versaoDiagnostico) return;
+    renderizarDiagnostico(dados);
+    if (forcarRelogio) {
+      registrarLog("INFO", "Diagnóstico de relógio atualizado: " + (dados?.relogio?.estado ?? "indisponivel") + ".");
+    }
+  } catch {
+    if (atual !== versaoDiagnostico) return;
+    aplicarDotDiag("warn");
+    if (diagRelogioEstado) diagRelogioEstado.textContent = "Não foi possível consultar o diagnóstico";
+    if (diagRelogioDetalhe) diagRelogioDetalhe.textContent = "O sistema continua operando normalmente offline.";
+    if (diagCmosAlerta) diagCmosAlerta.hidden = true;
+    if (diagLogResumo && !diagLogResumo.textContent) {
+      diagLogResumo.textContent = "Indisponível no momento.";
+    }
+  } finally {
+    if (forcarRelogio && btnCheckClock) btnCheckClock.disabled = false;
+  }
 }
 
 function atualizarVisibilidadeLimpezaAuto(ehCustom) {
@@ -236,6 +343,9 @@ function ativarCategoria(cat) {
     sec.hidden = sec.dataset.cfgSection !== cat;
   }
   saveBar.hidden = cat === "sistema" || cat === "whatsapp";
+  if (cat === "sistema") {
+    void carregarDiagnostico(false);
+  }
 }
 
 export function abrirConfiguracao(cat = "geral") {
@@ -268,6 +378,8 @@ function valoresFormulario() {
     largura_mm: Number(campos.largura_mm.value),
     codificacao: campos.codificacao.value,
     corte: Number(campos.corte.checked),
+    remover_acentos: Number(campos.remover_acentos.checked),
+    linhas_extras: lerLinhasExtrasFormulario(),
     debounce_s: Number(campos.debounce_s.value),
     contexto_limite: Number(campos.contexto_limite.value),
     timeout_h: Number(campos.timeout_h.value),
@@ -296,10 +408,14 @@ function sincronizarBotaoSalvar() {
 function aplicarNaTela(cfg) {
   const rigor = normalizarNivelRigor(cfg.ia_nivel_rigor);
   const diasAuto = normalizarDiasLimpezaAuto(cfg.limpeza_pedidos_dias);
+  const linhasExtras = normalizarLinhasExtras(cfg.linhas_extras);
+  const removerAcentos = Number(Boolean(cfg.remover_acentos));
   anterior = {
     ...cfg,
     ia_nivel_rigor: rigor,
-    limpeza_pedidos_dias: diasAuto
+    limpeza_pedidos_dias: diasAuto,
+    linhas_extras: linhasExtras,
+    remover_acentos: removerAcentos
   };
   moldeRegrasPadrao = typeof cfg.molde_regras_padrao === "string" ? cfg.molde_regras_padrao : "";
   regrasForcadoEditado = false;
@@ -339,6 +455,12 @@ async function configurar(salvar) {
   let mudancas = [];
   if (salvar) {
     const atuais = valoresFormulario();
+    if (!Number.isInteger(atuais.linhas_extras) || atuais.linhas_extras < 0 || atuais.linhas_extras > 12) {
+      ativarCategoria("impressora");
+      avisar(aviso, "Informe um número inteiro entre 0 e 12 para as linhas extras no fim do cupom.", "error");
+      campos.linhas_extras?.focus();
+      return;
+    }
     if (!Number.isInteger(atuais.limpeza_pedidos_dias) || atuais.limpeza_pedidos_dias < 0 || atuais.limpeza_pedidos_dias > 3650) {
       ativarCategoria("operacao");
       avisar(aviso, "Informe um número inteiro entre 0 e 3650 dias para a limpeza automática.", "error");
@@ -733,6 +855,10 @@ function linkHttpsSeguro(url) {
 
 btnClearLog?.addEventListener("click", () => {
   limparLog();
+});
+
+btnCheckClock?.addEventListener("click", () => {
+  void carregarDiagnostico(true);
 });
 
 btnCheckUpdate.addEventListener("click", async () => {

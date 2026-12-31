@@ -8,7 +8,7 @@ import { abrirBanco } from "../dist/db/conexao.js";
 import { criarBackup } from "../dist/db/backup.js";
 import { migrar } from "../dist/db/migrar.js";
 import { resolverPastaDados } from "../dist/config.js";
-import { criarLog } from "../dist/logs.js";
+import { criarLog, LIMITE_LOG_BYTES, resumoLogs } from "../dist/logs.js";
 
 function pastaTemporaria(t) {
   const pasta = mkdtempSync(join(tmpdir(), "Balcão teste-"));
@@ -20,6 +20,7 @@ test("migração em memória preserva configuração única e integridade", asyn
   const db = await abrirBanco(":memory:");
   t.after(() => db.close());
   await migrar(db, true);
+  assert.equal(db.pragma("user_version", { simple: true }), 7);
   assert.equal(db.pragma("integrity_check", { simple: true }), "ok");
   assert.deepEqual(db.pragma("foreign_key_check"), []);
   assert.throws(() => db.exec("INSERT INTO configuracao (id) VALUES (2)"), /CHECK/);
@@ -50,7 +51,7 @@ test("falha desfaz migração e deixa backup recuperável do banco anterior", as
 test("recusa versão futura sem reaplicar a migração", async t => {
   const pasta = pastaTemporaria(t);
   const db = await abrirBanco(pasta);
-  db.pragma("user_version = 7");
+  db.pragma("user_version = 8");
   db.close();
   await assert.rejects(abrirBanco(pasta), /incompatível/);
 });
@@ -69,7 +70,7 @@ test("migração 002 para 003 marca onboarding conforme dados existentes", async
     if (caso.sql) db.exec(caso.sql);
     assert.equal(db.pragma("user_version", { simple: true }), 2);
     await migrar(db, false);
-    assert.equal(db.pragma("user_version", { simple: true }), 6);
+    assert.equal(db.pragma("user_version", { simple: true }), 7);
     assert.equal(db.prepare("SELECT onboarding_concluido FROM configuracao").pluck().get(), caso.esperado);
   }
 });
@@ -141,9 +142,13 @@ test("rotação limita logs ao arquivo atual e três anteriores", t => {
   assert.equal(readdirSync(join(pasta, "logs")).length, 4);
   assert.equal(readFileSync(arquivo + ".3")[0], 2);
   assert.match(readFileSync(arquivo, "utf8"), /Z iniciado/);
+  assert.deepEqual(resumoLogs(pasta), {
+    arquivo: "balcao.log", tamanho_bytes: readFileSync(arquivo).length,
+    limite_bytes: LIMITE_LOG_BYTES, arquivos_rotacionados: 3
+  });
 });
 
-test("migração de v4 para v6 preserva a loja e inicia com limpeza desativada e rigor equilibrado", async t => {
+test("migração de v4 para v7 preserva a loja e inicia com limpeza desativada e rigor equilibrado", async t => {
   const db = new Database(":memory:");
   t.after(() => db.close());
   for (const nome of ["001_inicial", "002_corte", "003_onboarding", "004_cliente_telefone"]) {
@@ -152,7 +157,29 @@ test("migração de v4 para v6 preserva a loja e inicia com limpeza desativada e
   db.exec("UPDATE configuracao SET nome_loja = 'Padaria'");
   assert.equal(db.pragma("user_version", { simple: true }), 4);
   await migrar(db, false);
-  assert.equal(db.pragma("user_version", { simple: true }), 6);
+  assert.equal(db.pragma("user_version", { simple: true }), 7);
+  assert.deepEqual(db.prepare("SELECT remover_acentos, linhas_extras FROM configuracao").get(),
+    { remover_acentos: 0, linhas_extras: 0 });
   assert.deepEqual(db.prepare("SELECT nome_loja, limpeza_pedidos_dias, ia_nivel_rigor FROM configuracao").get(),
     { nome_loja: "Padaria", limpeza_pedidos_dias: 0, ia_nivel_rigor: "equilibrado" });
+});
+
+test("migração v6 recupera message_id da chave externa sem invalidar formatos antigos", async t => {
+  const db = new Database(":memory:");
+  t.after(() => db.close());
+  for (const nome of readdirSync("migrations").filter(n => /^00[1-6]_.*\.sql$/.test(n)).sort()) {
+    db.exec(readFileSync(join("migrations", nome), "utf8"));
+  }
+  assert.equal(db.pragma("user_version", { simple: true }), 6);
+  db.exec("INSERT INTO sessoes(conversa,iniciada_em,ultima_atividade_em) VALUES ('123@lid',1,1)");
+  const inserir = db.prepare("INSERT INTO mensagens(sessao_id,chave_externa,remetente,tipo,conteudo,enviada_em,recebida_em) " +
+    "VALUES (1,?,'CLIENTE','texto','Item',1,1)");
+  const chave = JSON.stringify(["123@lid", "CLIENTE", "ficticio"]);
+  inserir.run(chave);
+  inserir.run("legado");
+  await migrar(db, false);
+  assert.deepEqual(db.prepare("SELECT chave_externa,message_id FROM mensagens ORDER BY id").all(), [
+    { chave_externa: chave, message_id: "ficticio" }, { chave_externa: "legado", message_id: "" }
+  ]);
+  assert.deepEqual(db.pragma("foreign_key_check"), []);
 });

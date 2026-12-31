@@ -1,19 +1,20 @@
 import { gerarPlanilha, importarPlanilha, mimeExcel } from "../catalogo/planilha.js";
 import { ErroAtualizacao, lerVersaoAtual, verificarAtualizacao, type Atualizador } from "../atualizacao.js";
-import { limparPedidosAntigos, preverLimpezaPedidos } from "../pedidos/limpeza.js";
+import { limparPedidosAntigos, preverLimpezaPedidos, removerPedido } from "../pedidos/limpeza.js";
 import { listarPedidos, detalhe, alteracoes } from "../pedidos/pedidos.js";
 import { comando, corpo, ErroPedido } from "../pedidos/comandos.js";
 import { ErroGemini, type Interpretacao } from "../ia/interpretacao.js";
 import { Fila } from "../impressao/fila.js";
-import { consultar, recentes, teste } from "../impressao/tickets.js";
+import { consultar, ErroFechamento, fechamentoCaixa, recentes, teste } from "../impressao/tickets.js";
 import { textoSeguro } from "../impressao/escpos.js";
 import express, { type ErrorRequestHandler } from "express";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { atualizarConfiguracao, lerConfiguracao } from "../config.js";
-import type { Log } from "../logs.js";
-import { listar, salvar } from "../catalogo/produtos.js";
+import { LIMITE_LOG_BYTES, type Log } from "../logs.js";
+import { type criarDiagnostico, verificarRelogioSistema } from "../diagnostico.js";
+import { alternarDisponibilidade, listar, listarAvulsosHistorico, salvar } from "../catalogo/produtos.js";
 import { ErroCatalogo, movimentar } from "../catalogo/estoque.js";
 import { Eventos } from "./eventos.js";
 import type { Conexao } from "../whatsapp/conexao.js";
@@ -27,10 +28,24 @@ function identificador(valor: string): number {
   return Number(valor);
 }
 
+function chaveImpressaoValida(chave: unknown): chave is string {
+  return typeof chave === "string" && /^[\w./-]{1,128}$/.test(chave) &&
+    (textoSeguro(chave) || /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(chave));
+}
+
 export function criarServidor(db: Database.Database, log: Log, eventos = new Eventos(),
                               fila = new Fila(db, (id, estado) => eventos.ticketAtualizado(id, estado)),
                               whatsapp?: Conexao, ia?: Interpretacao,
-                              atualizador?: Atualizador): express.Express {
+                              atualizador?: Atualizador, diagnostico?: ReturnType<typeof criarDiagnostico>): express.Express {
+  const diag = diagnostico ?? {
+    async consultar() {
+      return {
+        relogio: await verificarRelogioSistema({ log }),
+        logs: { arquivo: "balcao.log", tamanho_bytes: 0, limite_bytes: LIMITE_LOG_BYTES, arquivos_rotacionados: 0 }
+      };
+    },
+    ultimoRelogio: () => null
+  };
   function processar() {
     void fila.processar().catch(() => log("falha_impressao"));
   }
@@ -73,12 +88,25 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
       ORDER BY atualizado_em DESC, id DESC LIMIT 1`).get(config.transporte, config.destino);
     res.json({
       versao_atual: versao,
+      relogio: diag.ultimoRelogio(),
       whatsapp: whatsapp?.status() ?? { estado: "indisponivel", mensagem: "Leitura indisponível.", qr: false, numero: null, conta: null },
       pausada: Boolean(config.leitura_pausada),
       primeiro_acesso: !config.onboarding_concluido,
       gemini: ia?.status() ?? { estado: "inativo", mensagem: "Interpretação inativa" },
       impressora: { transporte: config.transporte, estado: "sem_teste", ...ultimo }
     });
+  });
+  app.get("/api/diagnostico", async (req, res) => {
+    const { forcar } = req.query;
+    if (forcar !== undefined && forcar !== "0" && forcar !== "1") {
+      res.status(400).json(invalido);
+      return;
+    }
+    res.json(await diag.consultar({ forcar: forcar === "1" }));
+  });
+  app.post("/api/diagnostico/relogio", escrita, async (req: express.Request, res: express.Response) => {
+    corpo(req.body);
+    res.json(await diag.consultar({ forcar: true }));
   });
   app.post(["/api/whatsapp/conectar", "/api/whatsapp/desconectar"], escrita, async (req: express.Request, res: express.Response) => {
     const dados: unknown = req.body;
@@ -137,6 +165,26 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     if (!pedido) return next();
     res.json(pedido);
   });
+  app.delete("/api/pedidos/:id", (req, res, next) => {
+    const temCorpo = Number(req.headers["content-length"] ?? 0) > 0 || req.headers["transfer-encoding"] !== undefined;
+    if (req.get("origin") !== "http://" + req.headers.host || (temCorpo && !req.is("application/json"))) {
+      res.status(400).json(invalido);
+      return;
+    }
+    next();
+  }, express.json(), (req, res) => {
+    if (req.is("application/json")) corpo(req.body);
+    const resultado = removerPedido(db, identificador(String(req.params.id)), log);
+    for (const alertaId of resultado.alertas_removidos) eventos.visto(alertaId);
+    eventos.pedidosLimpos(1);
+    res.json({
+      removido: true,
+      pedido_id: resultado.pedido_id,
+      tickets_removidos: resultado.tickets_removidos,
+      alteracoes_removidas: resultado.alteracoes_removidas,
+      venda_preservada: resultado.venda_preservada
+    });
+  });
   app.get("/api/alertas", (_req, res) => res.json(alteracoes(db)));
   app.put("/api/alertas/:id/visto", escrita, (req: express.Request, res: express.Response) => {
     corpo(req.body);
@@ -164,14 +212,33 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
   app.post("/api/impressora/teste", escrita, (req: express.Request, res: express.Response) => {
     const dados: unknown = req.body;
     if (!dados || typeof dados !== "object" || !("chave_operacao" in dados) || Object.keys(dados).length !== 1 ||
-        typeof dados.chave_operacao !== "string" || !/^[\w./-]{1,128}$/.test(dados.chave_operacao) ||
-        (!textoSeguro(dados.chave_operacao) && !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(dados.chave_operacao))) {
+        !chaveImpressaoValida(dados.chave_operacao)) {
       res.status(400).json(invalido);
       return;
     }
     const ticket_id = teste(db, dados.chave_operacao);
     res.status(202).json({ ticket_id });
     processar();
+  });
+  app.post("/api/impressora/fechamento", escrita, (req: express.Request, res: express.Response) => {
+    const dados: unknown = req.body;
+    if (!dados || typeof dados !== "object" || Array.isArray(dados) ||
+        Object.keys(dados).some(campo => campo !== "chave_operacao" && campo !== "dia")) {
+      res.status(400).json(invalido);
+      return;
+    }
+    const { chave_operacao, dia } = dados as Record<string, unknown>;
+    if (!chaveImpressaoValida(chave_operacao) || (dia !== undefined && typeof dia !== "string")) {
+      res.status(400).json(invalido);
+      return;
+    }
+    const { ticket_id, novo } = fechamentoCaixa(db, chave_operacao, dia);
+    if (novo) {
+      log("fechamento_impresso");
+      eventos.ticketAtualizado(ticket_id, "fila");
+    }
+    res.status(202).json({ ticket_id });
+    if (novo) processar();
   });
   app.post(["/api/configuracoes/sugerir-regras", "/api/configuracao/sugerir-regras"], escrita,
     async (req: express.Request, res: express.Response) => {
@@ -239,10 +306,13 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
   app.get("/api/vendas/historico", (req, res) => {
     res.json(listarVendasDia(db, req.query.dia));
   });
+  app.get("/api/avulsos", (_req, res) => res.json(listarAvulsosHistorico(db)));
   app.post("/api/vendas", escrita, (req: express.Request, res: express.Response) => {
-    const { venda, nova, saldos } = registrarVenda(db, req.body);
+    const { venda, nova, saldos, produtosCriados } = registrarVenda(db, req.body, log);
     if (nova) {
       for (const [id, estoque] of saldos) eventos.publicar(id, estoque);
+      for (const produtoId of produtosCriados) eventos.publicar(produtoId);
+      if (produtosCriados.length) whatsapp?.sessoes.reagendar(true);
       eventos.vendaCriada(venda.id);
     }
     res.status(nova ? 201 : 200).json(venda);
@@ -279,6 +349,16 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
     res.status(id ? 200 : 201).json(produto);
   };
   app.post("/api/produtos", escrita, gravar);
+  const disponibilidade: express.RequestHandler = (req, res) => {
+    const { produto, mudou } = alternarDisponibilidade(db, identificador(String(req.params.id)), req.body, log);
+    if (mudou) {
+      eventos.publicar(produto.id);
+      whatsapp?.sessoes.reagendar(true);
+    }
+    res.json(produto);
+  };
+  app.patch("/api/produtos/:id/disponibilidade", escrita, disponibilidade);
+  app.post("/api/produtos/:id/disponibilidade", escrita, disponibilidade);
   app.patch("/api/produtos/:id", escrita, gravar);
   app.post("/api/produtos/:id/movimentos", escrita, (req: express.Request, res: express.Response) => {
     const id = identificador(String(req.params.id));
@@ -310,7 +390,7 @@ export function criarServidor(db: Database.Database, log: Log, eventos = new Eve
       return;
     }
     if (erro instanceof ErroPedido || erro instanceof ErroCatalogo || erro instanceof ErroVenda ||
-        erro instanceof ErroAtualizacao || erro instanceof ErroGemini) {
+        erro instanceof ErroAtualizacao || erro instanceof ErroGemini || erro instanceof ErroFechamento) {
       const codigo = erro.status === 409 ? "conflito"
         : erro.status === 401 ? "nao_autorizado"
         : erro.status === 403 ? "sem_permissao"

@@ -621,8 +621,17 @@ tr.clickable:focus-visible {
   min-width: 0;
 }
 
+.toolbar-wrap {
+  flex-wrap: wrap;
+}
+
+.toolbar-group-wrap {
+  flex-wrap: wrap;
+}
+
 .search-orders {
   width: 210px;
+  min-width: 140px;
 }
 
 .search-caixa {
@@ -748,6 +757,7 @@ table.data-table {
 .col-ord-cli { width: 156px; }
 .col-ord-pgto { width: 88px; }
 .col-ord-status { width: 128px; }
+.col-ord-acao { width: 42px; }
 
 .col-cat-cod { width: 72px; }
 .col-cat-preco { width: 92px; }
@@ -785,12 +795,12 @@ table.data-table {
   font-size: 11px;
 }
 
-.col-stk-cod { width: 82px; }
-.col-stk-preco { width: 98px; }
-.col-stk-qty { width: 162px; }
-.col-stk-min { width: 70px; }
-.col-stk-st { width: 104px; }
-.col-stk-acao { width: 160px; }
+.col-stk-cod { width: 76px; }
+.col-stk-preco { width: 90px; }
+.col-stk-qty { width: 148px; }
+.col-stk-min { width: 64px; }
+.col-stk-st { width: 96px; }
+.col-stk-acao { width: 252px; }
 
 /* ==========================================================================
    Tela 1: Pedidos (Split Tabela + Inspetor de Ticket)
@@ -901,6 +911,147 @@ table.data-table {
 
 .ticket-paper strong {
   font-weight: 700;
+}
+
+.data-table td.resumo-cell {
+  height: auto;
+  min-height: 34px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  white-space: normal;
+}
+
+.resumo-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ord-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.pill-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background-color: var(--surface-alt);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.pill-warn {
+  border-color: var(--warn);
+  color: var(--warn);
+  background-color: var(--surface);
+}
+
+.pill-info {
+  border-color: var(--accent);
+  color: var(--accent);
+  background-color: var(--row-selected);
+}
+
+.btn-trash {
+  color: var(--text-muted);
+}
+
+.btn-trash:hover:not(:disabled),
+.btn-trash:focus-visible {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.trash-icon {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+
+.btn.is-muted {
+  color: var(--text-muted);
+  background-color: var(--surface-alt);
+}
+
+.inspector-order-meta {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background-color: var(--surface);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inspector-items-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.inspector-item-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  border-bottom: 1px solid var(--surface-alt);
+  padding-bottom: 3px;
+}
+
+.inspector-item-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.inspector-item-name {
+  min-width: 0;
+  flex: 1;
+  word-break: break-word;
+}
+
+.inspector-total-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.cmd-avulso-note {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  background-color: var(--surface);
+  color: var(--warn);
+  font-size: 11px;
+  line-height: 1.3;
+  flex-basis: 100%;
+}
+
+.diag-cmos-alert {
+  border: 1px solid var(--danger);
+  border-left: 3px solid var(--danger);
+  border-radius: var(--radius);
+  background-color: var(--surface);
+  color: var(--danger);
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.4;
 }
 
 .inline-notice {
@@ -1503,12 +1654,12 @@ table.data-table {
 }
 
 @container (width < 860px) {
-  .col-stk-cod { width: 10%; }
-  .col-stk-preco { width: 13%; }
-  .col-stk-qty { width: 18%; }
-  .col-stk-min { width: 10%; }
-  .col-stk-st { width: 12%; }
-  .col-stk-acao { width: 17%; }
+  .col-stk-cod { width: 9%; }
+  .col-stk-preco { width: 12%; }
+  .col-stk-qty { width: 16%; }
+  .col-stk-min { width: 8%; }
+  .col-stk-st { width: 11%; }
+  .col-stk-acao { width: 24%; }
 
   .stock-layout .data-table :is(th, td) {
     padding-inline: 4px;
@@ -1558,9 +1709,15 @@ table.data-table {
   text-align: center;
 }
 
+.stock-layout .data-table td {
+  height: auto;
+  min-height: 34px;
+}
+
 .stk-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 4px;
 }
 

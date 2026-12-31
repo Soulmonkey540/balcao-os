@@ -2,6 +2,8 @@ export interface Formato {
   largura_mm: 58 | 80;
   codificacao: "CP860" | "CP850" | "ASCII";
   corte: number;
+  remover_acentos?: number | boolean;
+  linhas_extras?: number;
   nome_loja: string;
   cabecalho: string;
   rodape: string;
@@ -10,6 +12,9 @@ export interface Formato {
 interface Item { nome: string; quantidade: number }
 export type Conteudo =
   | { tipo: "teste" }
+  | { tipo: "fechamento"; dia: string; horario: string; quantidade_vendas: number; quantidade_pedidos: number;
+      total_centavos: number; pix_centavos: number; dinheiro_centavos: number; cartao_centavos: number;
+      outros_centavos: number; outros_detalhe?: { pagamento: string; total_centavos: number }[] }
   | { tipo: "venda"; id: number; pagamento: string; total_centavos: number; observacao: string;
       itens: (Item & { unitario_centavos: number })[] }
   | { tipo: "pedido"; id: number; horario: string; nome_cliente: string; telefone_cliente?: string; endereco: string;
@@ -61,7 +66,7 @@ function reais(valor: number): string {
 
 export function renderizar(f: Formato, dados: Conteudo) {
   const colunas = f.largura_mm === 58 ? 32 : 48;
-  const tabela = tabelas[f.codificacao];
+  const tabela = f.remover_acentos ? "" : tabelas[f.codificacao];
   const linhas: { texto: string; destaque: boolean }[] = [];
   const bytes = [27, 64];
   if (tabela) bytes.push(27, 116, f.codificacao === "CP860" ? 3 : 2);
@@ -70,11 +75,15 @@ export function renderizar(f: Formato, dados: Conteudo) {
     emitir(valor, destaque);
   }
   function emitir(valor: string, destaque = false) {
+    if (f.remover_acentos) {
+      valor = valor.replace(/º/g, "o").replace(/ª/g, "a").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    }
     const limite = destaque ? colunas / 2 : colunas;
     if (destaque) bytes.push(27, 69, 1, 29, 33, 17);
     for (const parte of valor.split(/\r?\n/)) {
-      for (const linha of quebrar(normalizar(parte, tabela), limite)) {
-        const texto = destaque ? " ".repeat(Math.floor((limite - linha.length) / 2)) + linha : linha;
+      const recuo = dados.tipo === "fechamento" && parte.startsWith("  ") ? "  " : "";
+      for (const linha of quebrar(normalizar(parte, tabela), limite - recuo.length)) {
+        const texto = destaque ? " ".repeat(Math.floor((limite - linha.length) / 2)) + linha : recuo + linha;
         linhas.push({ texto, destaque });
         for (const c of texto) bytes.push(c.charCodeAt(0) < 128 ? c.charCodeAt(0) : 128 + tabela.indexOf(c));
         bytes.push(10);
@@ -94,6 +103,23 @@ export function renderizar(f: Formato, dados: Conteudo) {
   escrever(f.nome_loja);
   escrever(f.cabecalho);
   switch (dados.tipo) {
+    case "fechamento":
+      escrever("FECHAMENTO DE CAIXA", true);
+      escrever("Data: " + dados.dia + (dados.horario ? " " + dados.horario : ""));
+      escrever("=".repeat(colunas));
+      escrever("Pedidos no dia: " + dados.quantidade_pedidos);
+      escrever("Vendas: " + dados.quantidade_vendas);
+      escrever("-".repeat(colunas));
+      escrever("Pix: " + reais(dados.pix_centavos));
+      escrever("Dinheiro: " + reais(dados.dinheiro_centavos));
+      escrever("Cartão: " + reais(dados.cartao_centavos));
+      escrever("Outros: " + reais(dados.outros_centavos));
+      for (const item of dados.outros_detalhe ?? []) {
+        escrever("  " + item.pagamento + ": " + reais(item.total_centavos));
+      }
+      escrever("=".repeat(colunas));
+      escrever("TOTAL " + reais(dados.total_centavos), true);
+      break;
     case "teste":
       escrever("CUPOM DE TESTE", true);
       escrever("ação, pão, açúcar, café");
@@ -128,6 +154,10 @@ export function renderizar(f: Formato, dados: Conteudo) {
   }
   escrever(f.rodape);
   bytes.push(27, 100, 4);
+  if (f.linhas_extras && f.linhas_extras > 0) {
+    const extras = Math.min(12, Math.max(0, Math.trunc(f.linhas_extras)));
+    for (let i = 0; i < extras; i++) bytes.push(10);
+  }
   if (f.corte) bytes.push(29, 86, 1);
   return { previa: { colunas, linhas }, escpos: Buffer.from(bytes) };
 }

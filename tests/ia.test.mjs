@@ -14,6 +14,7 @@ import { validar } from "../dist/ia/validar.js";
 import { Eventos } from "../dist/http/eventos.js";
 import { Sessoes } from "../dist/whatsapp/sessoes.js";
 import { sanitizar } from "../dist/whatsapp/entrada.js";
+import { ambiente as operacao, confirmar } from "./ambiente.mjs";
 
 const modelo = "gemini-3.5-flash-lite";
 const chave = "segredo-ficticio";
@@ -120,6 +121,13 @@ test("429 respeita Retry-After e recupera, 400 e JSON inválido encerram sem rep
   });
   assert.deepEqual(await chamar(async () => ++n === 1 ?
     new Response(null, { status: 429, headers: { "Retry-After": "5" } }) : resposta(retorno())), retorno());
+  assert.equal(n, 2);
+  const cotaLonga = async () => {
+    n++;
+    return new Response(null, { status: 429, headers: { "Retry-After": "61" } });
+  };
+  await assert.rejects(chamar(cotaLonga), { status: 429 });
+  assert.equal(n, 3);
   await assert.rejects(chamar(async () => new Response(null, { status: 400 })));
   await assert.rejects(chamar(async () => new Response("{")));
   await assert.rejects(chamar(async () => Response.json({ candidates: [] })));
@@ -682,4 +690,54 @@ test("rigor respeita recusas, consultas e autoria da confirmação", () => {
   for (m.conteudo of ["ok", "anotado", "confirmado?", "não confirmado"]) {
     assert.equal(acao(dados, "rigoroso"), "em_andamento");
   }
+});
+
+test("Gemini só aceita JSON íntegro e estrito, inclusive dentro de bloco Markdown", async t => {
+  const valor = retorno("pedido_confirmado", "Cola");
+  const json = JSON.stringify(valor);
+  const markdown = corpo => "```json\n" + corpo + "\n```";
+  let text;
+  const enviar = t.mock.fn(async () => Response.json({ candidates: [
+    { finishReason: "STOP", content: { parts: [{ text }] } }
+  ] }));
+  const { db, sessoes, ia, aguardar } = await ambiente(t, enviar);
+  const truncado = json.slice(0, -1);
+  const corrompido = json.replace('"alta"', "alta");
+  const preco = structuredClone(valor);
+  preco.pedido.itens[0].unitario_centavos = 1;
+  const ruins = [truncado, corrompido, markdown(truncado), markdown(corrompido),
+    markdown(json).slice(0, -1), JSON.stringify({ ...valor, total_centavos: 1 }), markdown(JSON.stringify(preco))];
+  for (const [i, resposta] of ruins.entries()) {
+    text = resposta;
+    sessoes.receber({ type: "notify", messages: [mensagem(String(i), { conversation: "Confirmado" })] });
+    await aguardar();
+    assert.equal(ia.status().estado, "revisao");
+    assert.equal(db.prepare("SELECT ultimo_id_processado FROM sessoes").pluck().get(), 0);
+    assert.equal(db.prepare("SELECT count(*) FROM tickets").pluck().get(), 0);
+    assert.equal(db.prepare("SELECT count(*) FROM pedidos").pluck().get(), 0);
+  }
+  text = markdown(json);
+  sessoes.receber({ type: "notify", messages: [mensagem("valido", { conversation: "Confirmado" })] });
+  await aguardar();
+  assert.equal(enviar.mock.callCount(), ruins.length + 1);
+  assert.equal(db.prepare("SELECT count(*) FROM pedidos").pluck().get(), 1);
+  assert.equal(db.prepare("SELECT count(*) FROM tickets").pluck().get(), 1);
+});
+
+for (const nome of ["TimeoutError", "AbortError"]) test(nome + " no Gemini mantém HTTP e Caixa disponíveis", async t => {
+  const pausas = [];
+  const enviar = t.mock.fn(async () => { throw new DOMException("Sem rede", nome); });
+  const { api, receber, db } = await operacao(t, undefined, undefined, { enviar, aguardar: async ms => pausas.push(ms) });
+  await receber(confirmar, "Confirmado");
+  assert.equal(enviar.mock.callCount(), 4);
+  assert.deepEqual(pausas, [1000, 2000, 4000]);
+  assert.equal((await api("status")).gemini.estado, "revisao");
+  assert.equal(db.prepare("SELECT ultimo_id_processado FROM sessoes").pluck().get(), 0);
+  assert.deepEqual(await api("pedidos"), []);
+  assert.deepEqual(await api("tickets"), []);
+  await api("gemini/teste", {}, 504);
+  const venda = await api("vendas", { chave_operacao: "offline", pagamento: "Dinheiro",
+    itens: [{ produto_id: null, nome: "Café", quantidade: 2, unitario_centavos: 100, baixar_estoque: false }] }, 201);
+  assert.equal(venda.total_centavos, 200);
+  assert.equal((await api("vendas/resumo")).total_centavos, 200);
 });

@@ -45,7 +45,8 @@ test("atualizar.bat substitui os scripts da raiz e preserva data", windows, t =>
   gravar("pacote/node_modules/@whiskeysockets/baileys/index.js");
   gravar("pacote/node_modules/better-sqlite3/build/Release/better_sqlite3.node");
   gravar("pacote/scripts/preparar.mjs");
-  for (const sql of ["001_inicial", "002_corte", "003_onboarding", "004_cliente_telefone", "005_limpeza_pedidos", "006_ia_rigor"]) gravar("pacote/migrations/" + sql + ".sql");
+  for (const sql of ["001_inicial", "002_corte", "003_onboarding", "004_cliente_telefone",
+    "005_limpeza_pedidos", "006_ia_rigor", "007_operacao_v13"]) gravar("pacote/migrations/" + sql + ".sql");
   const scripts = ["abrir-painel.ps1", "iniciar-oculto.vbs", "balcao.ico"];
   for (const nome of ["atualizar.bat", "atualizar.ps1", "desinstalar.bat"]) {
     copyFileSync(join("scripts", nome), join(raiz, "pacote/scripts", nome));
@@ -152,6 +153,7 @@ test("ZIP do empacotador atualiza 1.0.0 → 1.0.2 após a saída do Node com cwd
   assert.ok(existsSync(join(teste, "app/migrations/004_cliente_telefone.sql")));
   assert.ok(existsSync(join(teste, "app/migrations/005_limpeza_pedidos.sql")));
   assert.ok(existsSync(join(teste, "app/migrations/006_ia_rigor.sql")));
+  assert.ok(existsSync(join(teste, "app/migrations/007_operacao_v13.sql")));
   for (const nome of ["public/icone.svg", "public/icone.png", "scripts/balcao.ico"]) {
     assert.deepEqual(readFileSync(join(teste, "app", nome)), readFileSync(nome));
   }

@@ -2,6 +2,21 @@
 
 Este documento registra o status consolidado da implementação e verificação dos blocos de trabalho do BalcãoOS.
 
+## Publicação da [v1.3.0](https://github.com/Soulmonkey540/balcao-os/releases/tag/v1.3.0)
+
+A migração `migrations/007_operacao_v13.sql` leva o SQLite a `user_version = 7`. O WhatsApp trata desconexões 401 e 440, detecta quedas silenciosas com um watchdog, filtra mensagens antigas na sincronização offline, evita duplicatas por `message_id` e sinaliza anexos que podem ser comprovantes Pix.
+
+A impressão ESC/POS oferece modo sem acentos, até 12 linhas extras e fechamento de caixa. A exclusão manual de pedidos preserva vendas e itens vendidos. O servidor calcula os preços do catálogo. Avulsos confirmados com preço positivo entram no Estoque, que ganhou o botão “Esgotado hoje”. O diagnóstico aponta desvios do relógio que podem indicar falha da pilha CMOS e mostra a rotação de `balcao.log`.
+
+Novas rotas HTTP
+
+- `DELETE /api/pedidos/:id` e `GET /api/avulsos`
+- `PATCH` e `POST /api/produtos/:id/disponibilidade`
+- `POST /api/impressora/fechamento`
+- `GET /api/diagnostico` e `POST /api/diagnostico/relogio`
+
+Com Node.js 22.24.0 x64, `npm run typecheck` e `npm run build` passaram. A suíte teve 131 testes aprovados, 0 falhos, 0 ignorados e 0 cancelados.
+
 ## Publicação da [v1.1.0](https://github.com/Soulmonkey540/balcao-os/releases/tag/v1.1.0)
 
 A v1.1.0 fecha os Blocos 2A e 2B. O novo ícone oficial é um cupom térmico verde e off-white com fundo transparente. Configurações reúne os controles da antiga tela Conexões, com acesso direto pelo rodapé.

@@ -7,7 +7,19 @@ export interface Audio {
   url?: string;
 }
 
+export const MAX_ATRASO_MENSAGEM_S = 10 * 60;
+export type TipoAnexo = "imagem" | "pdf" | "documento";
+export interface AnexoRecebido {
+  conversa: string;
+  telefone: string;
+  messageId: string;
+  tipo: TipoAnexo;
+  enviada: number;
+}
+
 export interface Entrada {
+  messageId: string;
+  anexoTipo?: TipoAnexo;
   audio?: Audio;
   conversa: string;
   telefone: string;
@@ -64,8 +76,18 @@ export function descartar(motivo: string): void {
   console.log("[WA] descartada: " + motivo);
 }
 
+function tipoAnexo(dados?: Record<string, unknown>): TipoAnexo | undefined {
+  if (objeto(dados?.imageMessage)) return "imagem";
+  const doc = objeto(dados?.documentMessage);
+  if (!doc) return;
+  const mime = typeof doc.mimetype === "string" ? doc.mimetype.toLowerCase() : "";
+  if (mime.includes("pdf") || (typeof doc.fileName === "string" && /\.pdf$/i.test(doc.fileName))) return "pdf";
+  return mime.startsWith("image/") ? "imagem" : "documento";
+}
+
 export function* entradas(evento: unknown, corte: number, pausa = false,
-    resolver = (principal: string, telefone?: string, _lid?: string) => telefone ?? principal): Generator<Entrada> {
+    resolver = (principal: string, telefone?: string, _lid?: string) => telefone ?? principal,
+    agoraSegundos = Math.floor(Date.now() / 1000), aoAnexo?: (anexo: AnexoRecebido) => void): Generator<Entrada> {
   const lote = objeto(evento);
   const tipo = lote?.type === "notify" || lote?.type === "append" ? lote.type : "desconhecido";
   console.log("[WA] evento messages.upsert " + tipo + " mensagens=" +
@@ -86,6 +108,7 @@ export function* entradas(evento: unknown, corte: number, pausa = false,
     const instante = segundos(mensagem?.messageTimestamp);
     if (instante <= 0) { descartar("timestamp_invalido"); continue; }
     if (instante < corte) { descartar("anterior_ao_corte"); continue; }
+    if (agoraSegundos - instante > MAX_ATRASO_MENSAGEM_S) { descartar("mensagem_antiga"); continue; }
     if (typeof chave.id !== "string" || !chave.id.trim() || chave.id.length > 256) {
       descartar("id_invalido");
       continue;
@@ -97,18 +120,19 @@ export function* entradas(evento: unknown, corte: number, pausa = false,
     const conversa = resolver(principal, telefone, lid);
     const remetente = chave.fromMe ? "ATENDENTE" : "CLIENTE";
     const nome = chave.fromMe ? "" : limparNomeContato(mensagem?.pushName);
-    const base = { conversa, telefone: extrairTelefoneJid(telefone),
+    const messageId = chave.id.trim();
+    const base = { conversa, messageId, telefone: extrairTelefoneJid(telefone),
       nomeContato: nome === lid?.split("@")[0] ? "" : nome,
-      chave: JSON.stringify([conversa, remetente, chave.id]), enviada: instante * 1000 };
+      chave: JSON.stringify([conversa, remetente, messageId]), enviada: instante * 1000 };
     const dados = desembrulhar(mensagem?.message);
+    const anexoTipo = chave.fromMe ? undefined : tipoAnexo(dados);
     const texto = [dados?.conversation, objeto(dados?.extendedTextMessage)?.text,
       objeto(dados?.documentMessage)?.caption].find((v): v is string => typeof v === "string" && !!v.trim());
     const media = objeto(dados?.audioMessage);
     const mime = media?.mimetype;
-    if (typeof texto === "string") {
-      const conteudo = sanitizar(texto);
-      if (conteudo) yield { ...base, remetente, tipo: "texto", conteudo };
-      else descartar("sem_texto");
+    const conteudo = texto && sanitizar(texto);
+    if (conteudo) {
+      yield { ...base, remetente, tipo: "texto", conteudo, anexoTipo };
     } else if (typeof mime === "string" && /^audio\/(ogg|wav|mpeg|mp3|aac|flac|aiff)(;|$)/i.test(mime)) {
       const audio = media?.mediaKey instanceof Uint8Array ? {
         mime: mime.split(";")[0]!.toLowerCase(), mediaKey: media.mediaKey,
@@ -116,7 +140,10 @@ export function* entradas(evento: unknown, corte: number, pausa = false,
         url: typeof media.url === "string" ? media.url : undefined
       } : undefined;
       yield { ...base, remetente, tipo: "audio", conteudo: "[áudio]", audio };
-    } else descartar(media ? "audio_incompativel" : "sem_texto");
+    } else {
+      if (anexoTipo) aoAnexo?.({ conversa, messageId, telefone: base.telefone, enviada: base.enviada, tipo: anexoTipo });
+      descartar(media && !anexoTipo ? "audio_incompativel" : "sem_texto");
+    }
   }
 }
 

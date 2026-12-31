@@ -6,6 +6,9 @@ import { abrirBanco } from "../dist/db/conexao.js";
 import { criarServidor } from "../dist/http/servidor.js";
 import { Eventos } from "../dist/http/eventos.js";
 import { salvar } from "../dist/catalogo/produtos.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { ambiente as operacao } from "./ambiente.mjs";
 
 const avulso = { produto_id: null, nome: "Avulso", quantidade: 2, unitario_centavos: 300, baixar_estoque: false };
 const item = { produto_id: 1, quantidade: 1, unitario_centavos: 650, baixar_estoque: true };
@@ -168,4 +171,33 @@ test("Expedição associa X Bacon ao produto ativo no Caixa e mantém baixa opci
   const { nome, importado, ...linha } = importar("x-bacon");
   assert.equal((await api(201, { ...venda, itens: [linha] })).total_centavos, 2900);
   assert.equal(db.prepare("SELECT estoque FROM produtos").pluck().get(), 3);
+});
+
+test("Caixa cadastra o avulso pago uma vez e não cadastra cortesia", async t => {
+  const { api, db, origin, eventos, pasta } = await operacao(t);
+  const fluxo = (await fetch(origin + "/api/eventos")).text();
+  const vender = (chave_operacao, nome, unitario_centavos, status = 201) => api("vendas", {
+    ...venda, chave_operacao, itens: [{ ...avulso, nome, unitario_centavos }]
+  }, status);
+  await vender("zero", "Cortesia", 0);
+  assert.deepEqual(await api("produtos?ativos=0"), []);
+  const primeira = await vender("pao", "Pão de Alho · bem assado", 350);
+  assert.deepEqual(await vender("pao", "Pão de Alho · bem assado", 350, 200), primeira);
+  await vender("repeticao", "pao de alho", 420);
+  await vender("outra", "PÃO DE ALHO · sem sal", 450);
+  assert.deepEqual(db.prepare("SELECT id,nome,preco_centavos,estoque,ativo FROM produtos").all(),
+    [{ id: 1, nome: "Pão de Alho", preco_centavos: 350, estoque: 0, ativo: 1 }]);
+  assert.deepEqual(db.prepare("SELECT * FROM movimentos").all(), []);
+  const historico = await api("avulsos");
+  assert.equal(historico.length, 1);
+  assert.equal(historico[0].nome_normalizado, "paodealho");
+  assert.equal(historico[0].produto_id, 1);
+  assert.equal(historico[0].ultimo_preco_centavos, 450);
+  assert.equal(historico[0].ocorrencias, 3);
+  eventos.encerrar();
+  const sse = await fluxo;
+  assert.equal(sse.match(/event: produto\.atualizado/g)?.length, 1);
+  assert.match(sse, /event: produto\.atualizado\ndata: {"produto_id":1}/);
+  const log = readFileSync(join(pasta, "logs", "balcao.log"), "utf8");
+  assert.equal(log.match(/produto_avulso_cadastrado/g)?.length, 1);
 });

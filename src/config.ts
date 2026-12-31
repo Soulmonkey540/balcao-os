@@ -67,6 +67,8 @@ const validadores: Record<string, (valor: unknown) => boolean> = {
   destino: texto,
   codificacao: opcoes("CP860", "CP850", "ASCII"),
   corte: flag,
+  remover_acentos: flag,
+  linhas_extras: v => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= 12,
   cabecalho: imprimivel,
   rodape: imprimivel,
   som_alerta: flag,

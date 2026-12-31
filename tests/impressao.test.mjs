@@ -15,6 +15,7 @@ import { renderizar } from "../dist/impressao/escpos.js";
 import { tcp, usb, transportar } from "../dist/impressao/transportes.js";
 import { Fila } from "../dist/impressao/fila.js";
 import { teste, consultar } from "../dist/impressao/tickets.js";
+import { ambiente, confirmar } from "./ambiente.mjs";
 
 const formato = { largura_mm: 58, codificacao: "CP860", corte: 1, nome_loja: "", cabecalho: "", rodape: "" };
 const cupom = renderizar(formato, { tipo: "teste" });
@@ -248,4 +249,68 @@ test("telefone em campo próprio no pedido e proteção de texto livre", async (
         endereco: "", pagamento: "", itens: [] });
     assert.ok(escpos.includes("Cliente: " + telefone_cliente + "\nNome: Maria\n"));
   }
+});
+
+test("remover_acentos força ASCII 7-bit sem ESC t mesmo em CP860 e CP850", () => {
+  for (const codificacao of ["CP860", "CP850"]) for (const remover_acentos of [true, 1]) {
+    const { escpos, previa } = renderizar({ ...formato, codificacao, remover_acentos,
+      cabecalho: "1ª via · café nº 2" }, { tipo: "teste" });
+    assert.ok(escpos.every(byte => byte < 128));
+    assert.equal(escpos.includes(Buffer.from([27, 116])), false);
+    assert.ok(escpos.includes(Buffer.from("acao, pao, acucar, cafe")));
+    assert.match(texto(previa), /1a via .*cafe no 2/);
+  }
+});
+
+test("0 a 12 linhas LF antes do corte ou fim conservam os demais bytes da v1.2.0", () => {
+  const legado = Buffer.from("1b401b74031b45011d2111204355504f4d2044452054455354450a1d21001b4500" +
+    "6187846f2c2070846f2c206187a36361722c20636166820a3132333435363738397c" +
+    "3132333435363738397c3132333435363738397c31320a1b64041d5601", "hex");
+  assert.deepEqual(cupom.escpos, legado);
+  for (const corte of [0, 1]) for (let linhas_extras = 0; linhas_extras <= 12; linhas_extras++) {
+    const { escpos } = renderizar({ ...formato, corte, linhas_extras }, { tipo: "teste" });
+    assert.deepEqual(escpos, Buffer.concat([legado.subarray(0, -3), Buffer.alloc(linhas_extras, 10),
+      corte ? legado.subarray(-3) : Buffer.alloc(0)]));
+  }
+});
+
+test("fechamento diário separa pagamentos, é idempotente e mantém o tipo ao reimprimir cópias", async t => {
+  const { api, receber, db, pasta } = await ambiente(t);
+  await receber(confirmar, "Confirmado");
+  const rota = "impressora/fechamento";
+  const dados = { chave_operacao: "fechar", dia: "2026-02-28" };
+  for (const dia of ["2026-02-29", "28/02/2026", "2026-13-01", 1]) await api(rota, { ...dados, dia }, 400);
+  const inicio = new Date(dados.dia + "T00:00:00").getTime();
+  db.prepare("UPDATE pedidos SET criado_em=?").run(inicio);
+  const pagamentos = ["Pix", "Dinheiro", "Cartão", "Crédito", "Vale", "Pix"];
+  for (const [i, pagamento] of pagamentos.entries()) {
+    const venda = await api("vendas", { chave_operacao: "v" + i, pagamento,
+      itens: [{ nome: "Item", quantidade: i + 1, produto_id: null, unitario_centavos: 100, baixar_estoque: false }]
+    }, 201);
+    db.prepare("UPDATE vendas SET criada_em=? WHERE id=?").run(i === 5 ? inicio - 1 : inicio + i, venda.id);
+  }
+  const original = await api(rota, dados, 202);
+  assert.deepEqual(await api(rota, dados, 202), original);
+  const ticket = await api("tickets/" + original.ticket_id);
+  assert.equal(ticket.estado, "simulado");
+  const impresso = texto(ticket.previa);
+  for (const trecho of ["FECHAMENTO DE CAIXA", dados.dia, "Pedidos no dia: 1", "Vendas: 5", "Pix: R$ 1,00",
+    "Dinheiro: R$ 2,00", "Cartão: R$ 7,00", "Outros: R$ 5,00", "Vale: R$ 5,00", "TOTAL R$ 15,00"]) {
+    assert.ok(impresso.includes(trecho), impresso);
+  }
+  const ids = [original.ticket_id];
+  for (const chave_operacao of ["copia1", "copia2"]) {
+    const copia = await api("tickets/" + ids.at(-1) + "/reimprimir", { chave_operacao }, 202);
+    ids.push(copia.ticket_id);
+  }
+  const lista = await api("tickets");
+  assert.equal(lista.length, 4);
+  for (const id of ids) {
+    const detalhe = await api("tickets/" + id);
+    assert.equal(detalhe.tipo, "fechamento");
+    assert.deepEqual(detalhe.previa, ticket.previa);
+    assert.equal(lista.find(linha => linha.id === id).tipo, "fechamento");
+  }
+  const log = readFileSync(join(pasta, "logs", "balcao.log"), "utf8");
+  assert.equal(log.match(/fechamento_impresso/g)?.length, 1);
 });

@@ -9,7 +9,8 @@ import { agendarBackupSemanal, type BackupAgendado, type OpcoesBackupAgendado } 
 import { criarAtualizador, type OpcoesAtualizacao } from "./atualizacao.js";
 import { resolverPastaDados } from "./config.js";
 import { criarServidor } from "./http/servidor.js";
-import { criarLog } from "./logs.js";
+import { criarLog, rotacionarLogSeNecessario } from "./logs.js";
+import { criarDiagnostico } from "./diagnostico.js";
 import { Eventos } from "./http/eventos.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -33,6 +34,7 @@ export async function iniciar(
     throw new Error("Use Node.js 20 ou 22.");
   }
   const log = criarLog(dados);
+  rotacionarLogSeNecessario(dados);
   const db = await abrirBanco(dados).catch(erro => {
     log("falha_inicializacao");
     throw erro;
@@ -53,8 +55,11 @@ export async function iniciar(
     const sessoes = new Sessoes(db, lote => {
       lotes.emit("lote", lote);
       void ia.analisar(lote, sessoes.midias(lote.sessao)).catch(() => whatsapp?.falha());
-    }, () => whatsapp?.falha(), id => ia.invalidar(id));
-    whatsapp = new Conexao(pasta, abrir, sessoes, eventos);
+    }, () => whatsapp?.falha(), id => ia.invalidar(id), efeito => eventos.pedido(efeito));
+    whatsapp = new Conexao(pasta, abrir, sessoes, eventos, {
+      aoSessaoInvalida: () => log("whatsapp_sessao_invalida"),
+      aoWatchdogReconexao: () => log("whatsapp_watchdog_reconexao")
+    });
     backup = agendarBackupSemanal(db, dados, log, opcoes.backup);
     await backup.pronto;
     limpeza = agendarLimpezaPedidos(db, log, eventos);
@@ -63,7 +68,8 @@ export async function iniciar(
       servidor?.close();
     };
     const atualizador = criarAtualizador(db, dados, { ...opcoes.atualizacao, encerrar });
-    servidor = criarServidor(db, log, eventos, fila, whatsapp, ia, atualizador).listen(porta, "127.0.0.1");
+    const diagnostico = criarDiagnostico(dados, log);
+    servidor = criarServidor(db, log, eventos, fila, whatsapp, ia, atualizador, diagnostico).listen(porta, "127.0.0.1");
     await once(servidor, "listening");
     servidor.once("close", () => {
       limpeza?.parar();

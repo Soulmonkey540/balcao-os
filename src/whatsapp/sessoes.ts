@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { descartar, entradas, type Audio, type Entrada } from "./entrada.js";
+import { descartar, entradas, MAX_ATRASO_MENSAGEM_S, type AnexoRecebido, type Audio, type Entrada, type TipoAnexo } from "./entrada.js";
 
 import { extrairTelefoneJid } from "./telefone.js";
 
@@ -29,6 +29,8 @@ export class Sessoes {
   private pausa: boolean;
   private audios = new Map<number, Map<number, Audio>>();
   private aliases = new Map<string, string>();
+  private anexosPendentes = new Map<string, { tipo: TipoAnexo; recebidoEm: number; messageId: string }>();
+  private anexosVistos = new Set<string>();
 
   private lidParaTelefone = new Map<string, string>();
   resolverLid?: (lid: string) => Promise<string | undefined>;
@@ -54,12 +56,17 @@ export class Sessoes {
 
   constructor(private db: Database.Database, private entregar: (lote: Lote) => void,
               private falha: () => void,
-              private invalidar?: (id: number) => void) {
+              private invalidar?: (id: number) => void,
+              private aoAnexo?: (efeito: { pedido_id: number; estado: string }) => void) {
     this.pausa = Boolean(db.prepare("SELECT leitura_pausada FROM configuracao").pluck().get());
     this.reagendar();
   }
 
   get pausada() { return this.pausa; }
+
+  aoConectar(agoraMs = Date.now()): void {
+    this.corte = Math.max(this.corte, Math.floor(agoraMs / 1000) - MAX_ATRASO_MENSAGEM_S);
+  }
 
   pausar(valor: boolean): void {
     if (valor === this.pausa) return;
@@ -96,19 +103,78 @@ export class Sessoes {
     const aberta = this.db.prepare(`SELECT conversa FROM sessoes WHERE encerrada_em IS NULL
       AND conversa IN (?, ?) ORDER BY conversa = ? DESC LIMIT 1`).pluck().get(lid, telefone, telefone);
     const destino = aberta === lid ? lid : telefone;
+    const origem = destino === lid ? telefone : lid;
+    const pendente = this.anexosPendentes.get(origem);
+    if (pendente) {
+      if ((this.anexosPendentes.get(destino)?.recebidoEm ?? 0) <= pendente.recebidoEm) {
+        this.anexosPendentes.set(destino, pendente);
+      }
+      this.anexosPendentes.delete(origem);
+      this.lembrarAnexo(destino + "|" + pendente.messageId);
+    }
     this.aliases.set(lid, destino);
     this.aliases.set(telefone, destino);
     return destino;
   }
 
+  private lembrarAnexo(chave: string): void {
+    this.anexosVistos.add(chave);
+    if (this.anexosVistos.size > 500) this.anexosVistos.delete(this.anexosVistos.values().next().value!);
+  }
+
+  private marcarAnexoSessao(sessaoId: number, tipo: TipoAnexo, agora: number) {
+    const ultimo = this.db.prepare<[number], { pedido_id: number; estado: string }>(`
+      SELECT id AS pedido_id, estado FROM pedidos WHERE sessao_id=?
+      ORDER BY id DESC LIMIT 1`).get(sessaoId);
+    const pedido = ultimo?.estado === "cancelado" ? undefined : ultimo;
+    this.db.prepare("UPDATE sessoes SET anexo_recebido=1, anexo_tipo=?, anexo_em=?, anexo_pendente=? WHERE id=?")
+      .run(tipo, agora, Number(!pedido), sessaoId);
+    if (pedido) this.db.prepare("UPDATE pedidos SET anexo_recebido=1, anexo_tipo=?, atualizado_em=? WHERE id=?")
+      .run(tipo, agora, pedido.pedido_id);
+    return pedido;
+  }
+
+  private receberAnexo = ({ conversa, telefone, messageId, tipo }: AnexoRecebido): void => {
+    const chave = conversa + "|" + messageId;
+    if (this.anexosVistos.has(chave)) return;
+    telefone ||= this.lidParaTelefone.get(conversa) || extrairTelefoneJid(conversa);
+    const agora = Date.now();
+    const { timeout } = this.configurar();
+    const resultado = this.db.transaction(() => {
+      const vencidas = this.expirar(agora, timeout);
+      const sessao = this.db.prepare<[string, string, string], { id: number }>(`
+        SELECT id FROM sessoes WHERE encerrada_em IS NULL AND conversa=?
+        UNION ALL
+        SELECT id FROM sessoes WHERE encerrada_em IS NULL AND ? <> '' AND cliente_telefone=?
+        ORDER BY id DESC LIMIT 1`).get(conversa, telefone, telefone);
+      const efeito = sessao && this.marcarAnexoSessao(sessao.id, tipo, agora);
+      return { vencidas, sessao, efeito };
+    }).immediate();
+    this.lembrarAnexo(chave);
+    this.esquecer(resultado.vencidas);
+    if (!resultado.sessao) {
+      this.anexosPendentes.delete(conversa);
+      this.anexosPendentes.set(conversa, { tipo, recebidoEm: agora, messageId });
+      if (this.anexosPendentes.size > 500) this.anexosPendentes.delete(this.anexosPendentes.keys().next().value!);
+    }
+    if (resultado.efeito) this.aoAnexo?.(resultado.efeito);
+  };
+
   receber(evento: unknown): void {
-    for (const entrada of entradas(evento, this.corte, this.pausa, this.conversa)) {
+    for (const entrada of entradas(evento, this.corte, this.pausa, this.conversa, undefined, this.receberAnexo)) {
       const lid = entrada.conversa.endsWith("@lid") ? entrada.conversa : "";
       const telefone = entrada.telefone || this.lidParaTelefone.get(lid) || extrairTelefoneJid(entrada.conversa);
       const agora = Date.now();
       const { timeout } = this.configurar();
+      const pendente = this.anexosPendentes.get(entrada.conversa);
+      const chaveAnexo = entrada.conversa + "|" + entrada.messageId;
+      const novoAnexo = !this.anexosVistos.has(chaveAnexo) && entrada.anexoTipo;
       const resultado = this.db.transaction(() => {
         if (this.db.prepare("SELECT 1 FROM mensagens WHERE chave_externa = ?").get(entrada.chave)) return;
+        if (this.db.prepare(`SELECT 1 FROM mensagens m JOIN sessoes s ON s.id=m.sessao_id
+          WHERE m.message_id <> '' AND m.message_id=? AND m.remetente=?
+          AND (s.conversa=? OR (? <> '' AND s.cliente_telefone=?)) LIMIT 1`)
+          .get(entrada.messageId, entrada.remetente, entrada.conversa, telefone, telefone)) return;
         const vencidas = this.expirar(agora, timeout);
         const sessao = this.db.prepare<[string, number, number, string, string], Sessao>(`
           INSERT INTO sessoes(conversa, iniciada_em, ultima_atividade_em, cliente_telefone, cliente_nome) VALUES (?, ?, ?, ?, ?)
@@ -118,12 +184,19 @@ export class Sessoes {
           ultima_atividade_em = max(ultima_atividade_em, excluded.ultima_atividade_em)
           RETURNING id, ultima_atividade_em, ultimo_id_processado`).get(entrada.conversa, agora, agora, telefone, entrada.nomeContato)!;
         const gravada = this.db.prepare(`INSERT INTO mensagens
-          (sessao_id, chave_externa, remetente, tipo, conteudo, enviada_em, recebida_em)
-          VALUES (?, ?, ?, ?, ?, ?, ?)`).run(sessao.id, entrada.chave, entrada.remetente,
+          (sessao_id, chave_externa, message_id, remetente, tipo, conteudo, enviada_em, recebida_em)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(sessao.id, entrada.chave, entrada.messageId, entrada.remetente,
             entrada.tipo, entrada.conteudo, entrada.enviada, agora);
-        return { vencidas, sessao, mensagem: Number(gravada.lastInsertRowid) };
+        let efeito;
+        if (pendente && agora - pendente.recebidoEm <= timeout) {
+          efeito = this.marcarAnexoSessao(sessao.id, pendente.tipo, pendente.recebidoEm);
+        }
+        if (novoAnexo) efeito = this.marcarAnexoSessao(sessao.id, novoAnexo, agora);
+        return { vencidas, sessao, mensagem: Number(gravada.lastInsertRowid), efeito };
       }).immediate();
       if (!resultado) { descartar("duplicada"); continue; }
+      this.anexosPendentes.delete(entrada.conversa);
+      if (novoAnexo) this.lembrarAnexo(chaveAnexo);
       if (lid && !telefone && this.resolverLid) {
         const resolver = this.resolverLid;
         void resolver(lid).then(pn => {
@@ -140,6 +213,7 @@ export class Sessoes {
         this.audios.set(id, mapa);
       }
       this.agendar(resultado.sessao);
+      if (resultado.efeito) this.aoAnexo?.(resultado.efeito);
       console.log("[WA] mensagem enfileirada para sessão " + id);
     }
   }
@@ -164,9 +238,11 @@ export class Sessoes {
   }
 
   private depois(prazo: number, executar: () => void) {
-    return setTimeout(() => {
+    const timer = setTimeout(() => {
       try { executar(); } catch { this.falha(); }
     }, Math.max(0, prazo - Date.now()));
+    timer.unref?.();
+    return timer;
   }
 
   private agendar(sessao: Sessao): void {
@@ -225,6 +301,9 @@ export class Sessoes {
       this.invalidar?.(id);
     }
     this.audios.clear();
+    this.entregues.clear();
+    this.anexosPendentes.clear();
+    this.anexosVistos.clear();
     this.aliases.clear();
     this.lidParaTelefone.clear();
     this.resolverLid = undefined;

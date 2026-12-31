@@ -92,7 +92,7 @@ export async function consultar(modelo: string, chave: string, body: string, sig
     informar: (ms: number) => void, opcoes: Opcoes = {}): Promise<unknown> {
   const url = destinoGemini(modelo).url + ":generateContent";
   const enviar = opcoes.enviar ?? fetch;
-  const aguardar = opcoes.aguardar ?? ((ms, signal) => esperar(ms, undefined, { signal }));
+  const aguardar = opcoes.aguardar ?? ((ms, signal) => esperar(ms, undefined, { signal, ref: false }));
   const maxTentativas = opcoes.maxTentativas ?? 3;
   for (let tentativa = 0; ; tentativa++) {
     signal.throwIfAborted();

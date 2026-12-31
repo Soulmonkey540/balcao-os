@@ -131,6 +131,28 @@ async function ajustar(produto, delta) {
   void carregar();
 }
 
+async function alterarDisponibilidade(produto, ativo, botaoEl) {
+  if (botaoEl) botaoEl.disabled = true;
+  try {
+    await fetchJson("produtos/" + produto.id + "/disponibilidade", {
+      method: "PATCH",
+      body: { ativo }
+    });
+    if (!ativo && edicao?.id === produto.id) limparFormulario();
+    avisar(
+      aviso,
+      ativo
+        ? "“" + produto.nome + "” disponível novamente."
+        : "“" + produto.nome + "” marcado como esgotado hoje."
+    );
+    void carregar();
+  } catch (falha) {
+    avisar(aviso, falha.definitiva ? falha.message : "Não foi possível atualizar a disponibilidade do produto.", "error");
+  } finally {
+    if (botaoEl) botaoEl.disabled = false;
+  }
+}
+
 async function desativar(produto, botaoEl) {
   if (!confirm("Desativar o produto “" + produto.nome + "”?")) return;
   if (botaoEl) botaoEl.disabled = true;
@@ -225,6 +247,11 @@ function exibir(produtos) {
           pendente.enviando
         );
         tdAcoes.append(acoesWrap);
+      } else if (!p.ativo) {
+        const acoesWrap = document.createElement("div");
+        acoesWrap.className = "stk-actions";
+        botao(acoesWrap, p, "Disponível hoje", ev => { void alterarDisponibilidade(p, true, ev.currentTarget); });
+        tdAcoes.append(acoesWrap);
       }
     } else {
       const qtyCtrl = document.createElement("div");
@@ -246,6 +273,7 @@ function exibir(produtos) {
       const acoesWrap = document.createElement("div");
       acoesWrap.className = "stk-actions";
       botao(acoesWrap, p, "Editar", () => carregarEdicao(p));
+      botao(acoesWrap, p, "Esgotado hoje", ev => { void alterarDisponibilidade(p, false, ev.currentTarget); });
       botao(acoesWrap, p, "Desativar", ev => { void desativar(p, ev.currentTarget); });
       tdAcoes.append(acoesWrap);
     }

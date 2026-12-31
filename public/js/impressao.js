@@ -44,6 +44,7 @@ function clienteTicket(ticket) {
 function origemTicket(ticket) {
   if (ticket.tipo === "venda") return "Venda #" + pad3(ticket.venda_id);
   if (ticket.tipo === "teste") return "Teste #" + ticket.id;
+  if (ticket.tipo === "fechamento") return "Fechamento #" + ticket.id;
   return "Pedido #" + pad3(ticket.pedido_id);
 }
 
