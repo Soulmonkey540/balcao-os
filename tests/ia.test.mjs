@@ -1,3 +1,4 @@
+import { detalhe } from "../dist/pedidos/pedidos.js";
 import { montarInstrucao } from "../dist/ia/prompt.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -740,4 +741,36 @@ for (const nome of ["TimeoutError", "AbortError"]) test(nome + " no Gemini mant�
     itens: [{ produto_id: null, nome: "Café", quantidade: 2, unitario_centavos: 100, baixar_estoque: false }] }, 201);
   assert.equal(venda.total_centavos, 200);
   assert.equal((await api("vendas/resumo")).total_centavos, 200);
+});
+
+for (const produto_id of [null, 0, ""]) test("muito_liberal cria avulso com ID " + JSON.stringify(produto_id), async t => {
+  const nome = "pastel de pizza";
+  const valor = retorno("pedido_confirmado");
+  valor.pedido = { entrega: null, pagamento: null, itens: [
+    { nome, quantidade: "1", produto_id, preco_unitario: null, avulso: true }
+  ] };
+  const text = "Segue {rascunho}\n```json\n" + JSON.stringify(valor) + "\n```\nFim.";
+  const { db, sessoes, aguardar } = await ambiente(t, async () => Response.json({
+    candidates: [{ finishReason: "STOP", content: { parts: [{ text }] } }]
+  }));
+  db.prepare("UPDATE configuracao SET ia_nivel_rigor = 'muito_liberal'").run();
+  sessoes.receber({ type: "notify", messages: [mensagem("avulso", { conversation: nome })] });
+  await aguardar();
+  const resultado = detalhe(db, 1);
+  assert.equal(resultado.atual.pagamento, "");
+  assert.deepEqual(resultado.atual.itens, [{ nome, quantidade: 1, observacao: "", avulso: true,
+    produto_id: null, unitario_centavos: null, subtotal_centavos: null }]);
+  assert.equal(resultado.tickets.length, 1);
+});
+
+test("diagnóstico de quantidade rejeitada não revela o valor", async t => {
+  const valor = retorno("pedido_confirmado", "Pastel");
+  valor.pedido.itens[0].quantidade = "123.456.789-10";
+  const log = t.mock.method(console, "error", () => {});
+  const { db, sessoes, aguardar } = await ambiente(t, async () => resposta(valor));
+  sessoes.receber({ type: "notify", messages: [mensagem("erro", { conversation: "Quero pastel" })] });
+  await aguardar();
+  assert.match(log.mock.calls[0].arguments[0], /pedido\.itens\[0\]\.quantidade exige inteiro/);
+  assert.ok(!JSON.stringify(log.mock.calls[0].arguments).includes("123.456"));
+  assert.equal(db.prepare("SELECT count(*) FROM pedidos").pluck().get(), 0);
 });

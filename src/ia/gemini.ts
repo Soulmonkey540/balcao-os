@@ -22,9 +22,32 @@ function extrair(valor: unknown): unknown {
   if (candidato?.finishReason !== "STOP" || !Array.isArray(partes)) throw erro;
   const texto = partes.filter(p => p?.thought !== true && typeof p?.text === "string")
     .map(p => p.text).join("").trim();
-  const json = texto.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? texto;
-  try { return JSON.parse(json); }
-  catch { throw new Error("JSON inválido na resposta do Gemini."); }
+  try { return JSON.parse(texto); }
+  catch { return primeiroObjeto(texto); }
+}
+
+function primeiroObjeto(texto: string): unknown {
+  const erro = new Error("JSON inválido na resposta do Gemini.");
+  let inicio = -1, profundidade = 0, aspas = false;
+  for (let i = 0; i < texto.length; i++) {
+    const c = texto[i];
+    if (!profundidade) {
+      if (c !== "{") continue;
+      inicio = i;
+    }
+    if (aspas && c === "\\") { i++; continue; }
+    if (c === '"') aspas = !aspas;
+    if (aspas) continue;
+    if (c === "{") profundidade++;
+    if (c === "}" && --profundidade === 0) {
+      let objeto: unknown;
+      try { objeto = JSON.parse(texto.slice(inicio, i + 1)); }
+      catch { continue; }
+      if (texto.slice(0, inicio).includes("```") && !texto.slice(i + 1).trimStart().startsWith("```")) throw erro;
+      return objeto;
+    }
+  }
+  throw erro;
 }
 
 function destinoGemini(entrada: string) {

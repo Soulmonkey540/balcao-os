@@ -15,22 +15,71 @@ export function seguro(valor: string): boolean {
     !/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\p{Cf}]|\b(?:cpf|cvv2?|cvc2?|senha|validade|código de segurança)\b/iu.test(valor);
 }
 
-function atende(regra: Esquema, valor: unknown): boolean {
-  switch (regra.type) {
-    case "string": return typeof valor === "string" && seguro(valor) &&
-      (!regra.enum || regra.enum.includes(valor));
-    case "integer": return typeof valor === "number" && Number.isSafeInteger(valor) &&
-      valor >= regra.minimum && valor < 10 ** 10;
-    case "boolean": return typeof valor === "boolean";
-    case "array": return Array.isArray(valor) && valor.every(v => atende(regra.items, v));
-    case "object": return !!valor && typeof valor === "object" && !Array.isArray(valor) &&
-      Object.keys(valor).length === regra.required.length && regra.required.every(k =>
-        Object.hasOwn(valor, k) && atende(regra.properties[k]!, (valor as Record<string, unknown>)[k]));
+function registro(v: unknown): v is Record<string, unknown> {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+// Somente na fronteira do Gemini. O catálogo local determina vínculo e preço.
+export function normalizarResposta(valor: unknown): unknown {
+  if (!registro(valor)) return valor;
+  const p = valor.pedido;
+  if (registro(p)) {
+    for (const campo of ["nome_cliente", "endereco", "pagamento", "observacoes", "horario"]) {
+      p[campo] ??= "";
+    }
+    if (p.entrega === null || p.entrega === "") delete p.entrega;
+    if (Array.isArray(p.itens)) for (const item of p.itens) {
+      if (!registro(item)) continue;
+      item.observacao ??= "";
+      if (typeof item.quantidade === "string" && /^[0-9]{1,10}$/.test(item.quantidade)) {
+        item.quantidade = Number(item.quantidade);
+      }
+      if (item.produto_id === null || item.produto_id === 0 || item.produto_id === "" || item.produto_id === "0") {
+        delete item.produto_id;
+      }
+      if (item.avulso === true) delete item.avulso;
+      if (item.preco_unitario === null) delete item.preco_unitario;
+    }
   }
+  if (registro(valor.alteracao)) valor.alteracao.aviso_operador ??= "";
+  return valor;
+}
+
+export class ErroEsquema extends Error {}
+
+// O caminho usa somente nomes do contrato e índices locais.
+function conferir(regra: Esquema, valor: unknown, caminho = "resposta"): void {
+  switch (regra.type) {
+    case "string":
+      if (typeof valor !== "string") break;
+      if (!seguro(valor)) throw new ErroEsquema(caminho + " contém texto inseguro");
+      if (regra.enum && !regra.enum.includes(valor)) throw new ErroEsquema(caminho + " fora da enumeração");
+      return;
+    case "integer":
+      if (typeof valor === "number" && Number.isSafeInteger(valor) &&
+          valor >= regra.minimum && valor < 10 ** 10) return;
+      throw new ErroEsquema(caminho + " exige inteiro entre 1 e 9999999999");
+    case "boolean":
+      if (typeof valor === "boolean") return;
+      break;
+    case "array":
+      if (!Array.isArray(valor)) break;
+      valor.forEach((v, i) => conferir(regra.items, v, caminho + "[" + i + "]"));
+      return;
+    case "object":
+      if (!registro(valor)) break;
+      for (const k of regra.required) {
+        if (!Object.hasOwn(valor, k)) throw new ErroEsquema(caminho + "." + k + " ausente");
+        conferir(regra.properties[k]!, valor[k], caminho + "." + k);
+      }
+      if (Object.keys(valor).length !== regra.required.length) throw new ErroEsquema(caminho + " com campo extra");
+      return;
+  }
+  throw new ErroEsquema(caminho + " exige tipo " + regra.type);
 }
 
 export function lerPedido(valor: unknown): PedidoExtraido {
-  if (!atende(pedido, valor)) throw new Error("Pedido inválido.");
+  conferir(pedido, valor, "pedido");
   const dados = valor as PedidoExtraido;
   if (dados.itens.some(i => !i.nome.trim())) {
     throw new Error("Confira os itens e a forma de pagamento.");
@@ -97,7 +146,7 @@ function confirmou(lote: Lote, nivel: NivelRigorIA): boolean {
 }
 
 export function validar(valor: unknown, lote: Lote, ultimo?: UltimoPedido, nivel: NivelRigorIA = "equilibrado"): RetornoGemini {
-  if (!atende(contrato, valor)) throw new Error("Formato inválido.");
+  conferir(contrato, valor);
   const resposta = valor as RetornoGemini;
   const { acao, alteracao, resumo_curto } = resposta;
   const atual = lerPedido(resposta.pedido);

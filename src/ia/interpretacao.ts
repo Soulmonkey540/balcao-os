@@ -9,7 +9,7 @@ import type { Lote } from "../whatsapp/sessoes.js";
 import type { RetornoGemini } from "./contrato.js";
 import { consultar, ErroGemini, testarConexao, type Opcoes } from "./gemini.js";
 import { baixarAudio, preparar, ultimoPedido } from "./prompt.js";
-import { validar } from "./validar.js";
+import { ErroEsquema, normalizarResposta, validar } from "./validar.js";
 
 export { ErroGemini };
 
@@ -94,7 +94,7 @@ export class Interpretacao {
       }, this.opcoes);
       signal.throwIfAborted();
       etapa = "validação da resposta";
-      const interpretacao = validar(valor, lote, ultimo, nivelRigor);
+      const interpretacao = validar(normalizarResposta(valor), lote, ultimo, nivelRigor);
       const resultado = { sessao, ultimoId, interpretacao };
       etapa = "gravação da decisão";
       const vigente = this.db.transaction(() => {
@@ -118,6 +118,7 @@ export class Interpretacao {
       this.entregar(resultado);
     } catch (erro) {
       // Provedor e download de mídia podem ecoar fragmentos da conversa ou URLs privadas.
+      if (!signal.aborted && erro instanceof ErroEsquema) console.error("[IA] sessão " + sessao + " " + erro.message);
       const motivo = erro instanceof ErroGemini && erro.status === 404 ? "Modelo indisponível." :
         erro instanceof ErroGemini && erro.status === 429 ? "Limite de requisições." : "Confira a operação.";
       log(signal.aborted ? "análise cancelada" : "falha na " + etapa +
